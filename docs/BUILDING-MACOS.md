@@ -587,9 +587,8 @@ Modes:
   user 0). Keyboard-as-player-1 is not implemented and is not claimed.
 - `agent-cpu`: only virtual pad 0 is exposed on guest user 0; physical pads,
   keyboard and other devices are excluded. Guest user 1 has no device assigned
-  by this policy. Team selection and CPU-opponent configuration remain manual
-  and unverified in-game. See [single-agent input](SINGLE-AGENT-INPUT.md) for
-  live startup evidence and remaining gameplay checks.
+  by this policy. One [visually guided offline match](SINGLE-AGENT-INPUT.md#offline-five-a-side-route)
+  reached the first half with a CPU opponent. Verify sides on every launch.
 
 The socket is created mode 0600. Newly created parent directories use mode 0700;
 existing directories keep their permissions. An

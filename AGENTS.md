@@ -102,6 +102,16 @@ a visible menu action, CPU opponent, score, simulation speed or deterministic
 replay. Keep sign-in, agreements, online play and real save operations outside
 this check. Normal play still uses human controls.
 
+## Playing an isolated offline match
+
+The smoke check ends at startup. For a longer authorized run, follow the
+[observed five-a-side route](docs/SINGLE-AGENT-INPUT.md#offline-five-a-side-route)
+using guest captures. Confirm the selected menu item, team, player marker and
+match clock. Wait through stale displays and loading screens. Stop on unknown
+dialogs. Use pause statistics to check game outcomes independently of driver
+packets. Record the actual game exit, timing, mode and limits of each run.
+A partial match confirms control only for the observed conditions.
+
 ## Preserve the validated configuration
 
 - Pinned SDK: `c94f5ebdcb3c9d1a460ca48e04f9758448f8d518`.

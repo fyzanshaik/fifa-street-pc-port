@@ -1274,6 +1274,17 @@ different probe versions. Native memory hooks remained off. This establishes
 repeated startup and driver access. Testing a visible menu response and actual
 play requires a longer interactive session.
 
+## First agent-controlled match segment, 17 December 2026
+
+The short test established pad reads but could not demonstrate gameplay.
+At `6111d3b` a separate bounded run used the existing gamepad CLI and internal
+capture with a fresh offline profile. [The route and observations](../docs/SINGLE-AGENT-INPUT.md#offline-five-a-side-route)
+include the side selection, players, pass, sprint, shot input, pause and
+resume. The pause panel showed one pass and one shot on target for Chicago.
+Chivas played independently. The game closed cleanly within four minutes.
+A tutorial image lingered across inputs, so scripted setup must tolerate
+delayed displays. No persistent broker or terminal score was tested here.
+
 ## Next work
 
 - Use the installed app for a manual match, then validate save/reload, longer

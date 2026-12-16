@@ -1,8 +1,8 @@
 # Single-agent input (`agent-cpu`) — experimental report
 
-Status: **live startup and controller smoke test passed on Apple Silicon.**
-The test covers frame readback and the virtual pad driver through release.
-Menus, team/controller selection and the CPU-opponent side stay manual for now.
+Status: **One offline five-a-side match played through the virtual pad on
+Apple Silicon.** The short smoke test verifies a different, narrower property.
+See the [observed route](#offline-five-a-side-route) for gameplay evidence.
 
 ## Repeating the check
 
@@ -167,15 +167,52 @@ generated guest code or game data is used. No game binary was launched, no input
 was injected into the game, and no app was built or installed. These checks
 prove codec/state/routing/CLI behavior, not guest behavior.
 
-## Still needs owner-supervised checks
+## Offline five-a-side route
 
-- Confirm the controller-selection screen shows **one**
-  controllable pad for the agent's side while the CPU side is not agent-driven.
-- Verify movement, pass and shoot from slot 0 actually reach the game, and that
-  the CPU opponent controls its own team.
-- Confirm menus, team selection and CPU opponent are chosen manually for this
-  first slice; nothing here automates setup.
-- Validate one persistent broker (single client) driving a live match, and that
-  disconnecting mid-action releases the pad.
+On 17 December 2026 we ran a separate four-minute exploration at `6111d3b`
+after preflight. The app was a disposable copy with its own HOME, user and
+cache directories. Capture ran at 500 ms with `agent-cpu`, default timing and
+native memory hooks off. We inspected guest frames locally and used
+`python3 scripts/gamepad-macos.py --socket "$socket" state --buttons Start --hold 0.18`
+and similar one-shot commands. Each connection closed after its hold.
 
-Determinism, structured gameplay observations and a full LLM match remain open.
+Use the visible state to decide every action. **Never replay a queue of A
+presses by elapsed time.** A brief loading screen can be blank. The last
+guest image may persist while the next screen loads. Wait for a fresh image
+and check the selection. Stop at unexpected prompts, sign-ins or agreements.
+
+| Visible state | Action on slot 0 |
+|---|---|
+| Press Start | Start |
+| Information about autosave in the disposable profile | A on Okay |
+| Offline main menu | A on Hit the Streets |
+| Select Match Type | A on 5-a-side |
+| Select Sides | Check one active red pad on the left, none on the right, then A |
+| Left league and club | A on MLS, then A on Chicago Fire after the club grid opens |
+| Right league and club | A on MLS, D-pad Right from Chicago Fire to Chivas USA, then A after confirming |
+| Tutorial Videos | A on Cancel |
+| Match Setup | A on Kick-Off. Wait through match loading and the intro |
+| First half, Chicago at center | Aim left and press A to pass back, then steer right with RT to sprint. B shoots in possession |
+| During play | Start opens pause statistics. A on Resume Match returns to play |
+
+During this run the tutorial image persisted after the first A and the next
+A led to match loading. The intermediate Kick-Off highlight was visible behind
+the dialog. A was also pressed during the stadium introduction. We have not
+established which transitions require input on every launch.
+
+### Observed outcomes
+
+- At capture 269 Chicago's Oduro had the kickoff. A with left stick
+  `(-0.95, 0.2)` for 280 ms preceded Pardo receiving the ball at 2:57.
+  A two-second rightward sprint with `(0.9, -0.4)` and RT moved him across
+  midfield. B with `(1, 0.3)` for 320 ms was followed by a change of play.
+- Chivas took possession and attacked without a second virtual pad. At
+  frame 347 the pause panel showed Chicago Fire 0–0 Chivas USA, adidas Z5,
+  2:24 remaining, one Chicago pass and one shot on target. The aggregate
+  statistics cannot attribute a shot to an individual input with certainty.
+- Frame 361 showed play resumed at 2:22. The process exited 0 before the
+  deadline, with last recorded frame 373. No game images are published.
+
+This was a visually guided partial match. A repeat run, persistent connection,
+disconnect during play, structured score and phase checks, a full match and
+reset remain separate validation steps.

@@ -220,7 +220,8 @@ remains unexplained.
 
 The aim is to run human/AI and AI/AI matches, compare decision latency and game
 outcomes, and make evaluations repeatable. Experimental frame capture and
-virtual-controller seams provide a starting point.
+virtual-controller seams have enabled a [partial offline match](docs/SINGLE-AGENT-INPUT.md#offline-five-a-side-route)
+with a virtual pad against the CPU on Apple Silicon.
 
 The next work is to validate an observation/action loop, define reset and scoring
 rules, then integrate decision APIs and run measured comparisons. **No model
