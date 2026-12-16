@@ -347,6 +347,33 @@ bash scripts/test-macos-vulkan-texture-fetch.sh
 An owner-driven check of affected menu/UI rendering is still required before
 claiming a visible in-game improvement. This backport carries no FPS claim.
 
+## Experimental memory routines
+
+The normal Mac build excludes the native memory hooks. To build a separate
+candidate against the same supported inputs and an existing SDK, use
+
+```sh
+bash scripts/test-macos-native-libc.sh
+FIFA_BUILD_ROOT="$PWD/build/macos/native-libc" RESTREET_BUILD_NATIVE_LIBC=ON \
+  ./scripts/build-macos.sh --skip-sdk --gamedata "/absolute/path/to/GameData" --jobs 2
+```
+
+For a manual comparison, launch this same candidate twice with the same profile
+and cache conditions. Close the game between runs. Normal play has no timer.
+
+```sh
+app="build/macos/native-libc/out/FIFA Street.app"
+REX_NATIVE_LIBC_HOOKS=0 ./scripts/play-macos.sh "$app"
+REX_NATIVE_LIBC_HOOKS=1 ./scripts/play-macos.sh "$app"
+```
+
+Only the exact runtime value `1` enables host memcpy, memset and memmove in
+this build. The original bodies handle overlapping memcpy, MMIO, XEX mappings,
+physical aliases and all ranges outside `[0x10000, 0x7F000000)`. The two XEX
+views share backing offsets on this SDK. Comparing guest addresses alone
+cannot rule out aliased copies. The frame limiter is unchanged. The offline
+fixture uses stub originals and cannot prove game compatibility or speedup.
+
 ## Guest startup ordering (macOS)
 
 The recompiled entrypoint routine `sub_820509A8` (default.xex) spawns its worker

@@ -88,6 +88,12 @@ if(TARGET fifastreet_fifadllzf_xex)
     target_sources(fifastreet_fifadllzf_xex PRIVATE
         src/stubs.cpp
     )
+    if(APPLE)
+        option(RESTREET_BUILD_NATIVE_LIBC "Build the experimental guest memory hooks" OFF)
+        if(RESTREET_BUILD_NATIVE_LIBC)
+            target_sources(fifastreet_fifadllzf_xex PRIVATE src/native_libc_hooks.cpp)
+        endif()
+    endif()
 endif()
 
 # World Tour competition engine DLL. Keep it optimized, but do not attach

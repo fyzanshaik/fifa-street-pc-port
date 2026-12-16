@@ -361,6 +361,7 @@ echo ">>> Configuring game (${PRESET_GAME})..."
   # temp-workspace build does.
   GIT_CEILING_DIRECTORIES="${ROOT}" \
   CC="${CLANG}" CXX="${CLANGXX}" cmake --preset "${PRESET_GAME}" \
+    -DRESTREET_BUILD_NATIVE_LIBC="${RESTREET_BUILD_NATIVE_LIBC:-OFF}" \
     -DREXSDK_DIR="${REXGLUE_DIR}" \
     -DREXGLUE_USE_VULKAN=ON -DREXGLUE_USE_D3D12=OFF \
     -DREXGLUE_OUTPUT_DIRECTORY="${WORKSPACE}/out/build/${PRESET_GAME}/runtime" \
