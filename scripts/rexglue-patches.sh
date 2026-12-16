@@ -50,6 +50,7 @@ patch_name() {
     0) echo "Project patch" ;;
     1) echo "macOS portability patch" ;;
     2) echo "macOS drawable-recovery patch" ;;
+    3) echo "macOS texture-fetch patch" ;;
     *) echo "patch $(( $1 + 1 ))" ;;
   esac
 }

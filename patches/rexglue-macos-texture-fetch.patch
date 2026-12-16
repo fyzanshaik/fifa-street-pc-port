@@ -1,0 +1,78 @@
+# Focused backport from ReStreet v1.3 (upstream df5f8efa4152dd0c94fe05c5121dbd1ac37b464b).
+# Source: samuelit0davila/fifa-street-pc-port, patches/rexglue-local-changes.patch.
+# Apply after the three validated Mac patches on ReXGlue c94f5eb.
+# Preserve the original Xenia/ReXGlue copyright and BSD notices in the source.
+#
+# A shader's 2D fetch may address guest 3D texture data. Decode word 2 using
+# that data's 11/11/10 packing instead of the 13/13 2D/cube packing.
+# REX_VULKAN_FIX_2D_FETCH_OF_3D_SIZE=false retains the previous translation
+# for comparison; restart the process after changing this translation setting.
+# No clock, presentation, synchronization or readback policy changes.
+
+diff --git a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+index 9ce3bb4..dbde6be 100644
+--- a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+@@ -19,9 +19,14 @@
+ #include <fmt/format.h>
+ 
+ #include <rex/assert.h>
++#include <rex/cvar.h>
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+ #include <rex/math.h>
+ 
++REXCVAR_DEFINE_BOOL(vulkan_fix_2d_fetch_of_3d_size, true, "GPU/Vulkan",
++                    "Read the 11/11/10 size packing when a 2D fetch samples a guest 3D texture (FIFA Street "
++                    "menu bars); disable to compare with the previous behaviour.");
++
+ namespace rex::graphics {
+ 
+ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+@@ -823,6 +828,12 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+       // whether the texture is 3D unconditionally.
+       data_is_3d_needed = true;
+     }
++    if (REXCVAR_GET(vulkan_fix_2d_fetch_of_3d_size) &&
++        instr.dimension == xenos::FetchOpDimension::k2D && (size_needed_components & 0b11)) {
++      // A 2D fetch of a guest 3D texture (FIFA Street k_8_8 UI textures) keeps the 11/11/10 size
++      // packing of the fetch constant; same fix as the DXBC translator.
++      data_is_3d_needed = true;
++    }
+     spv::Id data_is_3d = spv::NoResult;
+     if (data_is_3d_needed) {
+       // Get the data dimensionality from the bits 9:10 of the fetch constant
+@@ -868,10 +879,18 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+         } break;
+         case xenos::FetchOpDimension::k2D:
+         case xenos::FetchOpDimension::kCube: {
++          const bool is_2d = data_is_3d != spv::NoResult && instr.dimension == xenos::FetchOpDimension::k2D;
+           if (size_needed_components & 0b1) {
+             size[0] = builder_->createTriOp(
+                 spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2, const_uint_0_,
+                 builder_->makeUintConstant(xenos::kTexture2DCubeMaxWidthHeightLog2));
++            if (is_2d) {
++              spv::Id size_3d = builder_->createTriOp(
++                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2, const_uint_0_,
++                  builder_->makeUintConstant(xenos::kTexture3DMaxWidthHeightLog2));
++              size[0] = builder_->createTriOp(spv::OpSelect, type_uint_, data_is_3d, size_3d,
++                                              size[0]);
++            }
+           }
+           if (size_needed_components & 0b10) {
+             spv::Id width_height_bit_count =
+@@ -879,6 +898,15 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+             size[1] =
+                 builder_->createTriOp(spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                                       width_height_bit_count, width_height_bit_count);
++            if (is_2d) {
++              spv::Id bit_count_3d =
++                  builder_->makeUintConstant(xenos::kTexture3DMaxWidthHeightLog2);
++              spv::Id size_3d =
++                  builder_->createTriOp(spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
++                                        bit_count_3d, bit_count_3d);
++              size[1] = builder_->createTriOp(spv::OpSelect, type_uint_, data_is_3d, size_3d,
++                                              size[1]);
++            }
+           }
+           assert_zero(size_needed_components & 0b100);
+         } break;

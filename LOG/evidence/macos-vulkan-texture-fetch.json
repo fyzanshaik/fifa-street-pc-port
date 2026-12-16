@@ -1,0 +1,104 @@
+{
+  "date": "2026-10-19",
+  "scope": "Focused Vulkan texture-size decoder backport; no performance/pacing changes",
+  "sdk_commit": "c94f5ebdcb3c9d1a460ca48e04f9758448f8d518",
+  "upstream_commit": "df5f8efa4152dd0c94fe05c5121dbd1ac37b464b",
+  "upstream_diff_section_identical": true,
+  "prior_three_patch_payloads_unchanged": true,
+  "patch_sha256": "041bf207d4dd0fe31cdacd4eb9cf1b821c89aebca4b6421625fef806eb4c2732",
+  "fixture_sha256": "402d6adb4589d357930debbc211766b63cbc76e31b8980cd6196b711ec420c56",
+  "validation": [
+    {
+      "command": "bash scripts/test-macos-vulkan-texture-fetch.sh",
+      "exit_code": 0,
+      "cases": 384,
+      "failures": 0,
+      "note": "Real translator with synthetic microcode; SPIR-V size-expression evaluation; default-enabled and on/off switch"
+    },
+    {
+      "command": "bash scripts/test-macos-vulkan-texture-fetch.sh <SDK_DIR> <RUNTIME_LIB_DIR> <pre-fix-fetch-source>",
+      "exit_code": 1,
+      "cases": 192,
+      "failures": 18,
+      "required_sentinel": "TEXTURE_SIZE_REGRESSION",
+      "note": "Pre-fix source from pinned SDK git HEAD; harness errors are a separate status2"
+    },
+    {
+      "command": "bash scripts/test-macos-patch-sequence.sh",
+      "exit_code": 0,
+      "passed": 26,
+      "failed": 0
+    },
+    {
+      "command": "bash scripts/test-macos-build-portability.sh",
+      "exit_code": 0,
+      "passed": 83,
+      "failed": 0
+    },
+    {
+      "command": "cmake --build build/macos/work/FifaStreetRex/out/build/mac-arm64-release --target rexgpu-xenos --parallel 2",
+      "exit_code": 0,
+      "note": "Incremental consumer GPU plugin rebuild: fetch translation object and dylib link"
+    },
+    {
+      "command": "bash scripts/test-macos-shader-storage.sh build/macos/out",
+      "exit_code": 0,
+      "note": "Existing header, append, second reload and invalid path checks; pre-existing unused-parameter compiler warning"
+    },
+    {
+      "command": "bash scripts/test-macos-runtime-config.sh",
+      "exit_code": 0,
+      "passed": 18,
+      "failed": 0
+    },
+    {
+      "command": "bash scripts/verify-macos-artifacts.sh build/macos/out",
+      "exit_code": 0
+    },
+    {
+      "command": "bash scripts/verify-macos-app.sh \"build/macos/out/FIFA Street.app\"",
+      "exit_code": 0
+    }
+  ],
+  "representative_regression": {
+    "guest_size": [
+      256,
+      32,
+      8
+    ],
+    "legacy_decoded_xy": [
+      6400,
+      3592
+    ],
+    "fixed_decoded_xy": [
+      256,
+      32
+    ]
+  },
+  "artifacts": {
+    "before": {
+      "fifastreet": "36956747b53e32ebb990e7660c2a4be4e83e440f5ecaaa5fe45ba81c0a20be8a",
+      "librexruntime.dylib": "4d3f7cc54730b38fe982584e2b7250a8624958b3072b499d0b1a6a113610e280",
+      "librexgpu-xenos.dylib": "476f167a7ae3377c17de194e7c082c2957e142d322fa2d3eaa4ad8c69fd4519f",
+      "fifastreet.toml": "c7dda96cb60881d1c3324e140e3b0232f4d278ce14e80e758c5c9a50bf651728"
+    },
+    "after": {
+      "fifastreet": "36956747b53e32ebb990e7660c2a4be4e83e440f5ecaaa5fe45ba81c0a20be8a",
+      "librexruntime.dylib": "4d3f7cc54730b38fe982584e2b7250a8624958b3072b499d0b1a6a113610e280",
+      "librexgpu-xenos.dylib": "9952f81dfa02390a626b4756cf4d039c05dfa7c858fb1bea5a4d4ace9600c0a3",
+      "fifastreet.toml": "c7dda96cb60881d1c3324e140e3b0232f4d278ce14e80e758c5c9a50bf651728"
+    },
+    "canonical_gpu_sha256": "9952f81dfa02390a626b4756cf4d039c05dfa7c858fb1bea5a4d4ace9600c0a3",
+    "gamedata_link_preserved": true,
+    "game_launched": false,
+    "installed_app_updated": false
+  },
+  "limitations": [
+    "No GPU execution in translator fixture",
+    "No game launched or input injected",
+    "Visible affected menu/UI improvement awaits owner check",
+    "Installed app was not updated",
+    "No clean rebuild or FPS gain claimed",
+    "Raw logs and binary backups remain ignored locally"
+  ]
+}

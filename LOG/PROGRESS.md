@@ -1,6 +1,6 @@
 # ReStreet macOS — progress, findings and diagnostics
 
-Last updated: 11 October 2026. This is the consolidated engineering record for
+Last updated: 19 October 2026. This is the consolidated engineering record for
 [fyzanshaik's Mac fork](https://github.com/fyzanshaik/fifa-street-pc-port/tree/main)
 of [SamuelitoDaVila's ReStreet](https://github.com/samuelit0davila/fifa-street-pc-port).
 Read this before resuming optimization. The original Windows work and licenses
@@ -1041,6 +1041,130 @@ and `git diff --check` passed. Raw diagnostics, generated code and original game
 data remain ignored. The independent REA worktree is kept separate. No new build
 or gameplay validation was performed; single-agent input remains experimental
 and performance optimization remains paused.
+
+## Agent workflow update — 19 October 2026
+
+The owner requested removal of the Atlan branding from the global personal
+agent instructions and directed that this project's work no longer use
+DeepSeek. The global header/contact branding was removed, and the repository's
+coordination rules now use Codex directly or native Codex subagents when useful.
+Earlier OpenCode/DeepSeek workflow instructions are superseded; historical
+execution records above retain their actual provider attribution. The interrupted
+upstream-audit delegation was cancelled to prevent further execution or automatic
+delivery. No game, build, runtime setting or provider authentication changed.
+Instruction text and whitespace checks were reviewed; no application tests were
+needed for these instruction/documentation edits.
+
+## Upstream comparison — 19 October 2026
+
+The owner requested a comparison against the latest original repository and
+recommendations for this fork. Fresh fetches put both local and origin `main`
+at `b1ad64c`, upstream `main` at `c3733ad`, and their common ancestor at Windows
+v1.1 `edc0783`: seven fork-only commits and 15 upstream-only commits. Source
+inspection covers v1.2/v1.3 runtime, host and packaging changes, later online-beta
+announcements and the Discord release workflow. The latest published binary is
+v1.5.7, but v1.5.5/v1.5.6/v1.5.7 tags all point to the same documentation commit;
+the inspected source launcher remains v1.3 offline. Online/automation/new-control
+and exact v1.5.6 implementation deltas cannot be extracted from these tags.
+
+[The comparison report](../docs/UPSTREAM-COMPARISON-2026-10-19.md) records the
+commit inventory, source-versus-release distinction, candidate dependencies and
+adoption order. Recommended first steps are the small Windows package/fixture
+maintenance changes and a separate Vulkan texture-size decoding candidate.
+Native memory routines and codegen/dispatch optimizations are plausible later
+CPU experiments; retain the tested Mac clock, Full readback and current pacing.
+The source-package helper also omits the newly required native-hook source,
+and the upstream critical-section spin code needs ARM64 adaptation.
+
+A non-checkout merge-tree inspection reports only README/status textual
+conflicts, but auto-merges CMake's native-hook inclusion, which would affect the
+Mac shared template too. Thus a small conflict count is not semantic validation.
+Fetches, revision/count checks and release/tag inspection succeeded; merge-tree
+returned expected exit 1 for those conflicts. No upstream source was imported,
+application test/build/game launch was performed, or runtime default changed.
+The cancelled DeepSeek delegation supplies no evidence; Codex completed the
+source inspection. Performance optimization remains paused.
+
+## Focused upstream Vulkan texture fix — 19 October 2026
+
+**Problem and chosen scope.** The owner accepted the recommended first Mac
+backport: upstream v1.3's texture-size decoder fix. A 2D shader fetch can address
+guest 3D texture data, whose size uses 11/11/10-bit packing rather than the
+ordinary 2D 13/13-bit layout. The old Vulkan translator selected packing by
+shader instruction dimension alone. No native memory hooks, clock, limiter,
+presentation, synchronization or readback-policy changes were adopted.
+
+**Change.** `patches/rexglue-macos-texture-fetch.patch` preserves the exact
+upstream `df5f8ef` translator diff and its comparison switch, enabled by default.
+The builder applies it fourth, after the unchanged base/portability/drawable
+patches. Instructions and patch-stack tests now cover all four patches. The
+SDK's shader storage reloads guest microcode and retranslates it before creating
+pipelines, so existing caches and storage formats are retained.
+
+**Behavioral evidence.** A native Codex worker authored a synthetic microcode
+fixture that runs the actual SDK analyzer/translator and evaluates the emitted
+SPIR-V size expressions consumed by coordinate arithmetic. Codex independently
+reran it: fixed source passes 384 cases with zero failures, including default
+enablement, switch on/off, 2D/cube fetches, normalized-offset/unnormalized/weight
+paths, fetch indices 0/7 and dimension boundaries. The pre-fix source fails 18
+of 192 cases with exit 1 and the dedicated `TEXTURE_SIZE_REGRESSION` sentinel;
+harness errors are distinct. A 256×32×8 guest texture decoded as 6400×3592
+before the fix and 256×32 after it. This evaluates generated arithmetic; it is
+not GPU execution or an in-game screenshot check.
+
+**Integration and review.** Fresh four-patch reproduction passes 26 checks;
+build portability passes 83 and runtime config 18. An initial late-conflict
+fixture changed a line outside the patch hunks and was incorrectly accepted;
+replacing the fourth patch's fixture file with incompatible content now proves
+rejection without applying any earlier patches. The consumer GPU target rebuilt
+successfully (translation object and plugin link). Canonical staging used a
+fresh inode; repackaging refreshed `build/macos/out/FIFA Street.app`, preserving
+the existing absolute GameData link and host/runtime/config hashes. Artifact
+and bundle verification pass; shader-storage reload/append checks pass with one
+existing SDK unused-parameter warning. A separate native Codex review checked
+patch provenance, integration and cache behavior; the parent corrected two
+stale build-script comments it identified. Its follow-up fixture review found
+no concrete blocker and retained the limits on SPIR-V/GPU/rendering validation.
+
+**Outcome and remaining verification.** The source backport and canonical app
+are ready for an owner-driven affected menu/UI check. The installed app was not
+replaced. No game was launched, input injected, user cache/save modified, clean
+build performed or performance gain measured. Source and canonical plugin
+hashes, exact checks and limits are in
+[the evidence summary](evidence/macos-vulkan-texture-fetch.json). Raw output
+and a previous-plugin backup stay ignored locally. No commit or push was made.
+
+## Owner-driven post-backport check — 19 October 2026
+
+At the owner's request, normal play launched the updated canonical app in session
+`20261019T031237Z`, without a timer, input injection or detailed frame probes.
+The owner reported an FPS drop, then suggested switching between the game and
+chat might contribute. Focus at the onset was not independently recorded.
+The owner has not yet confirmed affected menu/UI improvement or a final outcome.
+
+Read-only process checks around the report observed roughly 221–305% CPU
+(100% is one logical core), a roughly 2.2–2.4 GB macOS footprint, and fluctuating
+RSS below the earlier 707 MiB reading. A three-second system VM window recorded
+zero swapins/swapouts; large accumulated swap usage does not prove active swap
+stalls. No thermal/performance warning was reported by `pmset`. The preceding
+60-second log segment had no pipeline creations or warning/error records.
+Normal play has no cadence records, so an exact FPS drop was not measured.
+
+One announced two-second external sample at a 10-ms interval recorded GPU
+Commands waiting on resolve-fence completion in 149 of 171 wall observations,
+with Main XThread frequently polling the clock and RenderThread in guest
+rendering work. These are wall observations, not CPU percentages or a matched
+smooth/slow comparison. Sampling can itself disturb playback. The sample does
+not establish that the texture fix caused a regression or identify the slowdown
+cause. Raw output stays ignored under the session directory.
+
+Further sampling stopped after the focus-change suggestion. The next manual
+check is to remain in the foreground for one or two minutes and note whether
+the drop occurs before returning to chat. No focus was forced, settings changed,
+game stopped or additional optimization attempted during that check. The owner
+subsequently requested closure; the launched process received graceful
+termination and exited 0, without forced-kill escalation. No foreground-only
+comparison result or visual-validation confirmation was received before closure.
 
 ## Next work
 

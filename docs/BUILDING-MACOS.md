@@ -141,8 +141,9 @@ The script:
    revision `c94f5ebdcb3c9d1a460ca48e04f9758448f8d518`;
 2. verifies and applies `patches/rexglue-macos-base.patch` once
    (`git apply --check`, then `git apply`), then applies
-   `patches/rexglue-macos-portability.patch` and
-   `patches/rexglue-macos-drawable-recovery.patch` on top, in that order (the
+   `patches/rexglue-macos-portability.patch`,
+   `patches/rexglue-macos-drawable-recovery.patch` and
+   `patches/rexglue-macos-texture-fetch.patch` on top, in that order (the
    Windows code paths in the project patch are unchanged, including the
    recompiled-module loader);
 3. configures and builds the ReXGlue SDK for `mac-arm64` with Vulkan enabled
@@ -308,7 +309,7 @@ What is and is not verified:
   is fixed.
 
 `scripts/test-macos-patch-sequence.sh` exercises the ordered application of the
-three patches (through `scripts/rexglue-patches.sh`) against real pinned source
+four patches (through `scripts/rexglue-patches.sh`) against real pinned source
 trees in temporary directories: a fresh apply, an incremental apply on top of the
 base patches, a no-op re-run on a fully patched tree, and rejection of a
 conflicting tree. It also covers the cases the ordering makes easy to get wrong:
@@ -318,6 +319,33 @@ rejected with the tree left unchanged), plus an unrelated edit outside the hunks
 (accepted and kept). The helper dry-runs the whole stack in an isolated copy of
 the touched files before it writes anything, so a failure never leaves a
 half-applied SDK.
+
+## Vulkan texture-size decoding
+
+`patches/rexglue-macos-texture-fetch.patch` is a focused backport from upstream
+ReStreet v1.3 (`df5f8ef`), applied after drawable recovery. A shader may issue a
+2D fetch against guest 3D texture data. Its dimensions still use the guest 3D
+11/11/10-bit packing; decoding them as ordinary 13/13-bit 2D dimensions produces
+incorrect sizes. The translator now selects packing using the fetch constant's
+data dimension. Ordinary 2D and cube decoding retain their original behavior.
+
+This patch does not change clocks, frame limiting, synchronization, presentation
+or readback policy. Set `REX_VULKAN_FIX_2D_FETCH_OF_3D_SIZE=false` before launch
+to compare the previous translation; restart the process when changing this
+translation setting. The normal default enables the fix.
+
+The SDK's `.xsh` storage contains guest microcode and its `.xpso` storage
+contains pipeline descriptions. Startup reload retranslates shaders before
+creating pipelines, so no cache deletion or storage-format change is required.
+Keep existing caches and saves. The focused regression uses synthetic shader
+microcode and the real translator, without game assets or a game window:
+
+```sh
+bash scripts/test-macos-vulkan-texture-fetch.sh
+```
+
+An owner-driven check of affected menu/UI rendering is still required before
+claiming a visible in-game improvement. This backport carries no FPS claim.
 
 ## Guest startup ordering (macOS)
 
@@ -753,12 +781,15 @@ git -C ReXGlue apply "$PWD/patches/rexglue-macos-base.patch"
 # macOS portability fix applied on top of the project patch.
 git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-portability.patch"
 git -C ReXGlue apply "$PWD/patches/rexglue-macos-portability.patch"
-# macOS drawable/acquire recovery, applied last (after the portability fix).
-# The three patches form a stack: scripts/rexglue-patches.sh dry-runs the whole
+# macOS drawable/acquire recovery, after the portability fix.
+# The four patches form a stack: scripts/rexglue-patches.sh dry-runs the whole
 # stack in an isolated copy, then applies exactly the missing ones in this order,
 # and rejects a conflicting or partially patched tree without writing anything.
 git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-drawable-recovery.patch"
 git -C ReXGlue apply "$PWD/patches/rexglue-macos-drawable-recovery.patch"
+# Focused upstream Vulkan texture decoder backport, applied last.
+git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-texture-fetch.patch"
+git -C ReXGlue apply "$PWD/patches/rexglue-macos-texture-fetch.patch"
 ```
 
 Do not assume a newer ReXGlue revision is compatible with the patch. The patch

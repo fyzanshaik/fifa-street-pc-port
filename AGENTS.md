@@ -21,22 +21,16 @@ generated guest code comes from original binaries and is not committed.
 ## Agent coordination
 
 - Codex owns scope, architecture, documentation, evidence review and Git delivery.
-- By default, delegate implementation, application code and focused tests to
-  OpenCode; Codex handles notes and final review. Use a fresh **Build** session
-  with the configured official DeepSeek provider (`deepseek/deepseek-flash` at the time
-  of this work). Use **Plan** for read-only investigation. Verify the actual
-  execution provider/model from session metadata; do not change global models
-  or authentication. Do not substitute OpenCode Go silently.
+- Codex may implement changes, run focused tests and investigate directly.
+  When delegation is useful, use Codex's native subagent tools and the configured
+  default provider/model. Do not use DeepSeek or launch OpenCode for this work.
+  Do not change global models or authentication.
 - The latest user direction takes precedence. Do not start extra workers after
-  a request to work without agents. For this release preparation the user
-  explicitly requested OpenCode for implementation and Codex for notes/README.
+  a request to work without agents. Earlier OpenCode/DeepSeek release-preparation
+  instructions are superseded by the owner's 19 October 2026 direction.
 - Give bounded tasks, file ownership, acceptance checks and a report. A worker's
   done state is not proof. Shared infrastructure mutations must be serialized;
   parallel writers require isolated worktrees or non-overlapping ownership.
-- If actually inside Herdr, read `herdr --skill` and installed help; use one
-  separate tab per worker in the current project, preserve cwd and `--no-focus`.
-  Capture returned IDs rather than guessing. If not in a verified Herdr pane,
-  use the installed OpenCode CLI rather than controlling an arbitrary UI pane.
 - Keep tracker work in the parent. Do not create issues, messages or unrelated
   integrations just to execute this repository task.
 
@@ -82,7 +76,8 @@ preserve the actual game exit result.
 
 - Pinned SDK: `c94f5ebdcb3c9d1a460ca48e04f9758448f8d518`.
 - Ordered production stack: `rexglue-macos-base.patch`, then
-  `rexglue-macos-portability.patch`, then `rexglue-macos-drawable-recovery.patch`.
+  `rexglue-macos-portability.patch`, then `rexglue-macos-drawable-recovery.patch`,
+  then `rexglue-macos-texture-fetch.patch` (focused upstream Vulkan decoder fix).
   Use `scripts/rexglue-patches.sh`; do not apply old presentation/input experiment
   patches on top or decide stack state from one reverse-check.
 - Mac uses Vulkan/MoltenVK, synchronous queue submission, unpaced **host**
@@ -128,6 +123,7 @@ Run checks appropriate to the change, and capture exact commands/results:
 
 ```sh
 bash scripts/test-macos-patch-sequence.sh
+bash scripts/test-macos-vulkan-texture-fetch.sh
 bash scripts/test-macos-drawable-recovery.sh
 bash scripts/test-macos-presenter-resize.sh
 bash scripts/test-macos-guest-clock.sh
