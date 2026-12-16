@@ -1,6 +1,6 @@
 # Validation and known limitations
 
-Last updated: **10 October 2026** for Mac support. The Windows section retains
+Last updated: **17 December 2026** for Mac support. The Windows section retains
 the upstream **9 October 2026 / ReStreet v1.1** validation record. This page
 separates what was tested from what was not.
 
@@ -66,12 +66,12 @@ Output resolution and internal rendering scale are independent. Internal resolut
 
 SamuelitoDaVila directed and tested the project with AI assistance from ChatGPT, OpenAI Codex and Anthropic's Claude (Claude Code). The statements above separate what was actually tested from what still needs broader coverage.
 
-## macOS source-build preview — 10 October 2026
+## macOS source-build preview — 17 December 2026
 
 Apple Silicon is the tested target. The owner reports good gameplay, and the
 latest normal-clock main-menu comparison reports improved music and movement.
-Further performance work is paused to finish install/play reliability and
-controls. This is not a prebuilt Mac release or a claim of sustained 60 FPS.
+Intermittent slowdown remains under investigation. See the
+[integration checkpoints](MACOS-CHECKPOINTS.md) for experiments and remaining checks.
 
 | Check | Current evidence |
 |---|---|
@@ -85,6 +85,7 @@ controls. This is not a prebuilt Mac release or a claim of sustained 60 FPS.
 | Acquire/drawable recovery | Resize fixture and classifier/sync checks pass; owner confirms the installed fix works when resizing the game; background recovery remains unverified |
 | Save/reload, every mode, multiple controllers, long sessions | Not fully verified |
 | Intel Mac | Untested |
+| Live agent smoke test | Observed changing 1280×720 captures, one virtual pad polled through release, slot 1 refused and exit 0 |
 | Agentic model matches / deterministic evaluations | Future work; local control/capture tools are experimental |
 
 Use [BUILDING-MACOS.md](BUILDING-MACOS.md) for installation and

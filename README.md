@@ -33,7 +33,7 @@ reproducible Mac game is the foundation.
 | Distribution | Source-build preview; no downloadable Mac game binary |
 | Performance | About 25 distinct displayed outputs/sec in late main-menu diagnostics; sustained 60 FPS unverified |
 | Intel Macs | Untested |
-| AI benchmarks | Experimental capture/controller seams exist; model integration and end-to-end evaluations are future work |
+| AI benchmarks | A live smoke test checks the renderer and one virtual controller. Model matches and deterministic replay remain open. |
 
 Tested on an **Apple M5 MacBook, 16 GB RAM, macOS 26.6.2**. Save/reload, every
 mode, multiple controllers and background/display transitions are not fully validated. See the
@@ -212,8 +212,9 @@ benchmark.
 
 Read the [measurement comparisons](LOG/PROGRESS.md#selected-comparable-measurements)
 and [sanitized evidence](LOG/evidence/macos-measurements.json) for provenance,
-failed experiments and limits. Further optimization is currently paused after
-improved manual gameplay feedback.
+failed experiments and limits. The [Mac checkpoints](docs/MACOS-CHECKPOINTS.md)
+track the upstream backports and performance experiments. Occasional slowdown
+remains unexplained.
 
 ## Future: agentic game benchmarks
 
@@ -230,10 +231,18 @@ The [environment design proposal](docs/AGENT-ENVIRONMENT-DESIGN.md) starts with
 a text/JSON agent against the built-in AI and records the observation, input,
 reset and timing work needed before repeatable evaluations.
 
-Experimental [single-agent input](docs/SINGLE-AGENT-INPUT.md) adds an isolated
-virtual controller for that first experiment. It is verified offline only;
-in-game controller detection, team assignment and gameplay consumption still
-need validation after rebuilding.
+The [single-agent test](docs/SINGLE-AGENT-INPUT.md) uses an isolated profile,
+the game's own frame capture and one virtual pad. Run the preflight first.
+The second command opens the game, sends one D-pad Down pulse and closes the
+test instance within 90 seconds. Keep ordinary play closed during this check.
+
+```sh
+python3 scripts/run-macos-agent-check.py
+python3 scripts/run-macos-agent-check.py --live
+```
+
+The test checks frame content, input driver reads and shutdown. It cannot
+verify team assignment, in-match movement or score.
 
 ## Documentation
 
@@ -247,8 +256,8 @@ need validation after rebuilding.
 
 ## Windows support
 
-The original Windows installer, launcher and build path—including the Windows
-v1.1 changes—are preserved. Use [upstream releases](https://github.com/samuelit0davila/fifa-street-pc-port/releases)
+This fork retains the Windows v1.1 runtime and launcher with selected upstream
+installer and CI fixes. Use [upstream releases](https://github.com/samuelit0davila/fifa-street-pc-port/releases)
 for Windows downloads and the [Windows build guide](docs/BUILDING.md) to compile
 it. Those `.exe` downloads are not Mac installers.
 

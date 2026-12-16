@@ -1,6 +1,6 @@
 # ReStreet macOS — progress, findings and diagnostics
 
-Last updated: 19 October 2026. This is the consolidated engineering record for
+Last updated: 17 December 2026. This is the consolidated engineering record for
 [fyzanshaik's Mac fork](https://github.com/fyzanshaik/fifa-street-pc-port/tree/main)
 of [SamuelitoDaVila's ReStreet](https://github.com/samuelit0davila/fifa-street-pc-port).
 Read this before resuming optimization. The original Windows work and licenses
@@ -12,8 +12,8 @@ We started with a Mac-only machine, a game that could not reliably build/boot,
 black-screen reports, an unresponsive autosave prompt, severe menu delay and
 broken-sounding audio. The native port now reaches matches. Latest owner
 feedback: gameplay is good/everything fine; the rebuilt normal-clock menu has
-improved music and movement. Further optimization is paused in favor of a
-reproducible install/play path, keyboard controls and a durable handoff.
+improved music and movement. Performance investigation resumed in December,
+alongside [upstream integration and agent checks](../docs/MACOS-CHECKPOINTS.md).
 
 The longer-term objective is human-versus-AI and AI-versus-AI agentic benchmarks.
 The experimental local control/capture seams are groundwork, not completed model
@@ -55,6 +55,7 @@ Production patch order:
    adaptations (formerly `rexglue-local-changes.patch`).
 2. `patches/rexglue-macos-portability.patch` — saved Mac fixes and opt-in probes.
 3. `patches/rexglue-macos-drawable-recovery.patch` — acquire/drawable recovery.
+4. `patches/rexglue-macos-texture-fetch.patch` — upstream Vulkan size decoding.
 
 Old input/presentation experiment patches are not in the production stack.
 The Mac implementation was tested from upstream `1bd7d9b`. It was first
@@ -1166,13 +1167,101 @@ subsequently requested closure; the launched process received graceful
 termination and exited 0, without forced-kill escalation. No foreground-only
 comparison result or visual-validation confirmation was received before closure.
 
+## Fork refresh and Mac performance review — 17 December 2026
+
+The owner asked Codex Astra to coordinate the update, Neon to investigate
+performance across the current fork and upstream, and OpenCode DeepSeek to
+implement changes. This supersedes the October coordination and tuning pause.
+The existing local Vulkan work was reviewed and committed separately. Its
+patch and fixture hashes match the October evidence. The separate REA research
+checkout and the installed app were left intact.
+
+`git fetch origin` and `git fetch upstream` found the fork at `b1ad64c`,
+upstream main at `0b554e3` and the 2.1.5 beta at `09a783e`. Neon reviewed
+the GPU and CPU changes. Source comparison confirmed that the updated online
+launchers do not bring a newer native Mac engine. The
+[checkpoint list](../docs/MACOS-CHECKPOINTS.md) records what was taken and why.
+Installer files match the fetched upstream copies. Package inputs exist,
+both backend manifests parse and `actionlint .github/workflows/release-installer.yml`
+passed. Neither PowerShell nor .NET was installed to run the Windows installer.
+
+**Memory experiment.** Upstream combines three C routines with a limiter.
+We separated the memory routines and excluded all aliased views. The SDK maps
+both 0x80000000 and 0x90000000 to backing offset 0x80000000 on this Mac.
+The isolated CMake configurations produced zero hook objects with the option
+OFF and one with it ON. `bash scripts/test-macos-native-libc.sh` passed
+against SDK headers with stub originals, including both overlap directions,
+rejected ranges and disabled modes. The October PCH was incompatible with the
+current AppleClang build. Compiling with its textual header instead and
+relinking a separate dylib against the existing guest objects succeeded.
+The link map attributes all three replacements to the new object and retains
+the three original bodies. The separate candidate passed bundle verification.
+No native memory fast path was enabled for the live smoke test. No match
+speedup or equivalence to every guest side effect has been established.
+
+**Validation.** `xcodebuild -checkFirstLaunchStatus` and
+`bash scripts/build-macos.sh --check-only` passed. Both generated-source
+audits passed, including 29 eieio, 393 lwsync and 31 sync barriers. The
+following focused commands passed from the root with the pinned SDK.
+
+```sh
+for name in patch-sequence vulkan-texture-fetch build-portability runtime-config \
+  frame-capture virtual-input host-defaults play-args install logs startup-hook \
+  drawable-recovery guest-clock present-mode credits credit-vfs native-libc; do
+  bash "scripts/test-macos-$name.sh" || exit 1
+done
+for name in keyboard-profile shader-storage runtime-clock idle-toast; do
+  bash "scripts/test-macos-$name.sh" "$PWD/build/macos/out" || exit 1
+done
+bash scripts/verify-macos-artifacts.sh build/macos/out
+bash scripts/verify-macos-app.sh "build/macos/out/FIFA Street.app"
+python3 scripts/test-macos-capture-verifier.py
+python3 scripts/test-macos-agent-check.py
+python3 scripts/run-macos-agent-check.py
+```
+
+The idle-toast fixture first linked against its historical candidate default
+and failed on missing overlay symbols. Passing the current output explicitly
+resolved the failure. Results include 26 patch checks, 384 texture cases,
+83 portability checks, 18 runtime-config checks, 70 install checks, 57 log
+checks, 95 credit checks and 1,224 guest-clock assertions including a TSAN run.
+Existing SDK compiler warnings remain. No clean guest rebuild was performed.
+
+## Live agent verification — 17 December 2026
+
+The old host predated `agent-cpu`. After updating the three changed control
+sources in the ignored workspace, we recompiled the two bridge translation
+units with the existing Ninja commands, relinked the host, staged it on a
+fresh inode and repackaged with the existing GameData link. The canonical
+app passed verification, including both guest modules and canonical runtime
+and GPU bytes.
+
+The first `python3 scripts/run-macos-agent-check.py --live` ran with a
+fresh user directory and cache. Three initial readbacks had no output, then
+frames 3 and 4 passed the changing RGB check at 1280×720. The virtual driver
+read neutral, D-pad Down and release as packets 1, 2 and 3. Slot 1 was refused.
+The last local image showed the title screen. The child exited 0 after
+22.305 seconds. This first version waited two seconds after release. The
+smoke test does not determine whether the title acted on the button.
+
+A second fresh session repeated the same packet sequence and exit 0 in
+22.302 seconds. Both final images showed the title screen. The blinking
+Press Start text differed at frame 20. This is direct evidence against using
+bitwise screenshot equality at a fixed wall time as the acceptance check.
+The hardened runner also checks for a newer valid nonblack frame after release.
+It passed on a third launch with post-release frame 20 and exit 0 in 23.589
+seconds. Its nine offline tests include timeout, stale/black output, slot
+isolation, verifier failure and a forced-stop test double. A mock initially
+patched a copied runpy namespace. Patching the function globals corrected
+the fixture. No live session required a forced stop.
+
 ## Next work
 
 - Use the installed app for a manual match, then validate save/reload, longer
   sessions, additional modes and physical controllers when useful to the owner.
 - Keep canonical build/package/install checks as the delivery gate; preserve
   normal-clock and presentation settings for both terminal and Finder launches.
-- Performance optimization is paused at the owner's request. Preserve the tested
+- Performance investigation has resumed. Preserve the tested
   `Full` readback stack and retained findings. Any future evaluation of upstream
   adaptive `Some` readback needs a separate controlled Mac comparison; Windows
   results are not MoltenVK validation. Profile RenderThread/resolve work before

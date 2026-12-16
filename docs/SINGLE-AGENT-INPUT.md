@@ -1,10 +1,28 @@
 # Single-agent input (`agent-cpu`) — experimental report
 
-Status: **experimental input foundation, verified offline only.** This slice adds
-one explicitly named bridge mode for a tool/agent playing against the game's
-built-in CPU. It does not run a model, does not launch the game, and does not
-claim the game has seen a controller yet. Menus, team/controller selection and
-the CPU-opponent side stay manual for now.
+Status: **live startup and controller smoke test passed on Apple Silicon.**
+The test covers frame readback and the virtual pad driver through release.
+Menus, team/controller selection and the CPU-opponent side stay manual for now.
+
+## Repeating the check
+
+Follow the [offline prerequisites and live procedure](../AGENTS.md#repeatable-agent-smoke-check).
+The default invocation of `python3 scripts/run-macos-agent-check.py` checks the
+app, linked game inputs, host mode and absence of another instance. With
+`--live` it launches a temporary copy with fresh saves and cache and sends
+one D-pad Down pulse. The 90-second limit includes shutdown. Local session
+directories under `build/macos/logs/agent-check/` contain the result, logs and
+latest image. Keep these private.
+
+The receiver replies with `Peek`, which leaves the packet number unchanged.
+Only a device-state read advances it on a changed sample. The test checks
+the neutral, pressed and released packets on one connection and verifies
+that the second slot is refused. This does not prove that a menu or player
+reacted. The capture verifier requires increasing indices and at least two
+distinct, nonblack RGB images. It recomputes the checksum and rejects
+inconsistent image/metadata pairs. After release the runner samples the current
+index and waits for a newer valid nonblack capture. Use a new directory for
+every session. The blinking title prompt can differ even when both runs pass.
 
 ## What changed
 
@@ -28,7 +46,7 @@ game configuration and have not been verified in-game.
 - [control_bridge.cpp](../Installer/recomp-template/src/control_bridge.cpp)
   makes the driver's `PlayerFor` respect `PlayerBridged`. A pad the mode does
   not expose is reported `X_ERROR_DEVICE_NOT_CONNECTED`, matching
-  `EnumerateDevices`. The driver was syntax-checked, not exercised in a guest.
+  `EnumerateDevices`. The live probe exercises the rebuilt driver.
 - `InstallControlBridge` uses `ModeFromName` instead of its old local parser.
 - No wire-format change: the protocol version stays 1 and the 24-byte request /
   16-byte response layout is untouched.
@@ -40,10 +58,9 @@ so an `agent-cpu` command for player 1 returns
 
 ## Using it
 
-Requirements are the same as the existing bridge (a macOS dev build; see
-[BUILDING-MACOS.md](BUILDING-MACOS.md#virtual-gamepad-bridge-macos)). The
-installed app was **not** rebuilt for this work, so a build is required before
-these can be exercised in-game:
+Use a [Mac build](BUILDING-MACOS.md#virtual-gamepad-bridge-macos) with the
+updated host. An older installed app may lack this mode. Check it with
+`python3 scripts/run-macos-agent-check.py --app "$HOME/Applications/FIFA Street.app"`.
 
 Input isolation applies to menus as well as gameplay. In an `agent-cpu` launch,
 normal keyboard/physical-controller navigation is excluded; manual setup means
@@ -60,9 +77,8 @@ The socket is created mode 0600; a newly created parent directory is set to 0700
 while existing directories keep their permissions. With the socket variable
 unset, the bridge is absent and the default input factory is unchanged.
 
-`scripts/probe-virtual-input.sh` still accepts only `ai-ai`/`human-ai` (it is
-outside this slice and belongs to the parent's reconciliation); launch manually
-with the environment above for now.
+`scripts/probe-virtual-input.sh` is the older two-player probe. Use
+`scripts/run-macos-agent-check.py` for a bounded single-pad test.
 
 ## Tool-input mapping
 
@@ -153,7 +169,7 @@ prove codec/state/routing/CLI behavior, not guest behavior.
 
 ## Still needs owner-supervised checks
 
-- Rebuild and launch, then confirm the controller-selection screen shows **one**
+- Confirm the controller-selection screen shows **one**
   controllable pad for the agent's side while the CPU side is not agent-driven.
 - Verify movement, pass and shoot from slot 0 actually reach the game, and that
   the CPU opponent controls its own team.
@@ -162,4 +178,4 @@ prove codec/state/routing/CLI behavior, not guest behavior.
 - Validate one persistent broker (single client) driving a live match, and that
   disconnecting mid-action releases the pad.
 
-Determinism, observation capture and a full LLM match remain future work.
+Determinism, structured gameplay observations and a full LLM match remain open.

@@ -10,9 +10,9 @@ detail; their early status statements do not describe the latest build.
 
 Make FIFA Street (2012) usable and reproducible on Apple Silicon macOS, using
 the owner's own game data. The longer-term goal is human/AI and AI/AI game
-benchmarks. Model APIs and deterministic evaluation are future work. Gameplay
-is now reported good; deeper optimization is paused. Prefer install/play
-reliability, controls and clear documentation to unrequested tuning.
+benchmarks. Model APIs and deterministic evaluation are future work. Maintain
+playability while investigating Mac performance and building repeatable agent
+checks. Follow the [integration checkpoints](docs/MACOS-CHECKPOINTS.md).
 
 This is a recompilation project, not the original EA source code. The host,
 runtime patches, build scripts and generated-code templates can be modified;
@@ -20,14 +20,14 @@ generated guest code comes from original binaries and is not committed.
 
 ## Agent coordination
 
-- Codex owns scope, architecture, documentation, evidence review and Git delivery.
-- Codex may implement changes, run focused tests and investigate directly.
-  When delegation is useful, use Codex's native subagent tools and the configured
-  default provider/model. Do not use DeepSeek or launch OpenCode for this work.
-  Do not change global models or authentication.
-- The latest user direction takes precedence. Do not start extra workers after
-  a request to work without agents. Earlier OpenCode/DeepSeek release-preparation
-  instructions are superseded by the owner's 19 October 2026 direction.
+- Codex Astra coordinates scope, architecture, checkpoints, documentation,
+  integration, independent verification and Git delivery.
+- The owner's 17 December 2026 direction supersedes the October provider rules.
+  Use Antigravity Neon for performance analysis of the current fork and upstream.
+  Use OpenCode DeepSeek for implementation after research and for broad tasks.
+  Neon may delegate bounded implementation to OpenCode DeepSeek. Keep Codex
+  responsible for final review. Check available model IDs and report provider
+  failures. Do not change global models or authentication.
 - Give bounded tasks, file ownership, acceptance checks and a report. A worker's
   done state is not proof. Shared infrastructure mutations must be serialized;
   parallel writers require isolated worktrees or non-overlapping ownership.
@@ -64,13 +64,40 @@ Use `./scripts/logs-macos.sh` in another Terminal to watch normal-play sessions.
 It may start before the game and follows each new session automatically; Ctrl+C
 stops the viewer only. Finder launches use separate logs inside the bundle.
 
-Normal play is unbounded. Diagnostic runs are explicitly bounded and must say
-when the game will close. **Do not automate the game window or inject game
-input under the current user instruction.** Human checks drive menus and
-gameplay; headless tests of our own fixtures are permitted. Do not launch the
-game while the owner is away or run benchmarks/heavy builds during a manual
-performance comparison. Stop only the process you launched, gracefully, and
-preserve the actual game exit result.
+Normal play is unbounded. Keep live diagnostics serialized under one operator.
+Do not launch while the owner is away or run benchmarks/heavy builds during a
+manual comparison. Announce the time limit. Stop only the process you launched,
+gracefully, and preserve its actual exit status. Avoid OS window automation.
+
+## Repeatable agent smoke check
+
+The owner authorized agents to verify the offline game using in-process capture
+and the local virtual controller. Use the canonical rebuilt app. Run the
+following from the repository root first. These commands do not open the game.
+
+```sh
+bash scripts/test-macos-frame-capture.sh
+bash scripts/test-macos-virtual-input.sh
+python3 scripts/test-macos-capture-verifier.py
+python3 scripts/test-macos-agent-check.py
+python3 scripts/run-macos-agent-check.py
+```
+
+After those pass, with the owner present, announce automatic closure within
+90 seconds and run `python3 scripts/run-macos-agent-check.py --live`. Use one
+fresh session per attempt. Never point tests at personal saves or reuse a
+running game. This test uses a disposable copy of the app, fresh user and cache
+directories, a private socket, and one D-pad Down pulse on virtual pad 0.
+Keep captures and logs under ignored `build/macos/logs/agent-check/`.
+
+Inspect the exit status and session `result.json`. Require fresh changing
+nonblack images with matching checksums, rejection of slot 1, advancing
+driver packets for neutral, press and release, a newer valid frame after
+release (`final_frame`), and a clean game exit without forced termination. Record
+failed attempts too. Packet changes prove driver reads. They cannot establish
+a visible menu action, CPU opponent, score, simulation speed or deterministic
+replay. Keep sign-in, agreements, online play and real save operations outside
+this check. Normal play still uses human controls.
 
 ## Preserve the validated configuration
 
@@ -124,6 +151,7 @@ Run checks appropriate to the change, and capture exact commands/results:
 ```sh
 bash scripts/test-macos-patch-sequence.sh
 bash scripts/test-macos-vulkan-texture-fetch.sh
+bash scripts/test-macos-native-libc.sh
 bash scripts/test-macos-drawable-recovery.sh
 bash scripts/test-macos-presenter-resize.sh
 bash scripts/test-macos-guest-clock.sh

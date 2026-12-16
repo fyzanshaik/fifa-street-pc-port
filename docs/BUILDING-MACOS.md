@@ -499,6 +499,14 @@ linker's canonical output, the recompiled modules `dlopen` from
 
 ## Rendered-frame capture (macOS)
 
+For a repeatable live startup test, use the
+[single-agent check](SINGLE-AGENT-INPUT.md#repeating-the-check). To verify
+an existing continuous capture stream separately, run
+`python3 scripts/verify-macos-capture.py --dir /path/to/frames --timeout 35`.
+This reads local files only and requires two new nonblack frames with
+distinct RGB checksums. Allow at least two capture intervals plus processing
+time. The JSON result describes the samples observed during verification.
+
 To prove the guest actually renders, the app has an opt-in diagnostic that reads
 the guest output image through the SDK's existing presenter readback
 (`rex::ui::Presenter::CaptureGuestOutput`). It runs entirely inside the process -
@@ -575,7 +583,7 @@ Modes:
   keyboard and other devices are excluded. Guest user 1 has no device assigned
   by this policy. Team selection and CPU-opponent configuration remain manual
   and unverified in-game. See [single-agent input](SINGLE-AGENT-INPUT.md) for
-  offline evidence and remaining gameplay checks.
+  live startup evidence and remaining gameplay checks.
 
 The socket is created mode 0600. Newly created parent directories use mode 0700;
 existing directories keep their permissions. An
