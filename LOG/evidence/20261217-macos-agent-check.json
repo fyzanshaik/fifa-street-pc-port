@@ -1,0 +1,103 @@
+{
+  "date_local": "2026-12-17",
+  "machine": "Apple M5, 16 GB, macOS 26.7.3, arm64",
+  "command": "python3 scripts/run-macos-agent-check.py --live",
+  "mode": "agent-cpu",
+  "action": "DPadDown on slot 0, TTL 800 ms, explicit release after driver read",
+  "capture": "1280x720 continuous presenter capture at 1000 ms, fresh app copy and isolated user/cache directories per attempt",
+  "host_sha256": {
+    "baseline": "52945bc0d7d309e0134f7e0ef84c2f5b579beec2d75ec023eb764c1ef30c46a9",
+    "optimized": "e42764a57810befdb409aae15965371348e544cf2272fd7c318c34d3596b5968",
+    "reviewed": "9d2fbc0361681a1edffb20629487ae4b5cd49f6bc71a5a0e98b2fcfbf88020d2"
+  },
+  "gpu_sha256": "9952f81dfa02390a626b4756cf4d039c05dfa7c858fb1bea5a4d4ace9600c0a3",
+  "runtime_sha256": "4d3f7cc54730b38fe982584e2b7250a8624958b3072b499d0b1a6a113610e280",
+  "native_memory_hooks": false,
+  "runs": [
+    {
+      "attempt": 1,
+      "host": "baseline",
+      "elapsed_s": 22.305,
+      "exit": 0,
+      "driver_packets": [
+        1,
+        2,
+        3
+      ],
+      "slot_1_rejected": true,
+      "valid_samples": 2,
+      "distinct_checksums": 2,
+      "startup_readback_rejections": 3,
+      "post_release_frame": null
+    },
+    {
+      "attempt": 2,
+      "host": "baseline",
+      "elapsed_s": 22.302,
+      "exit": 0,
+      "driver_packets": [
+        1,
+        2,
+        3
+      ],
+      "slot_1_rejected": true,
+      "valid_samples": 8,
+      "distinct_checksums": 2,
+      "startup_readback_rejections": 1,
+      "post_release_frame": null
+    },
+    {
+      "attempt": 3,
+      "host": "baseline",
+      "elapsed_s": 23.589,
+      "exit": 0,
+      "driver_packets": [
+        1,
+        2,
+        3
+      ],
+      "slot_1_rejected": true,
+      "valid_samples": 9,
+      "distinct_checksums": 2,
+      "startup_readback_rejections": 1,
+      "post_release_frame": 20
+    },
+    {
+      "attempt": 4,
+      "host": "optimized",
+      "elapsed_s": 23.623,
+      "exit": 0,
+      "driver_packets": [
+        1,
+        2,
+        3
+      ],
+      "slot_1_rejected": true,
+      "valid_samples": 9,
+      "distinct_checksums": 2,
+      "startup_readback_rejections": 1,
+      "post_release_frame": 20
+    },
+    {
+      "attempt": 5,
+      "host": "reviewed",
+      "elapsed_s": 22.678,
+      "exit": 0,
+      "driver_packets": [
+        1,
+        2,
+        3
+      ],
+      "slot_1_rejected": true,
+      "valid_samples": 9,
+      "distinct_checksums": 2,
+      "startup_readback_rejections": 1,
+      "post_release_frame": 19
+    }
+  ],
+  "limits": [
+    "First two attempts predate post-release frame validation. Null means unmeasured.",
+    "Samples count the initial changing-output check only. Readback initially returned no output.",
+    "No match, menu reaction, simulation FPS, focus transition or deterministic replay claim."
+  ]
+}

@@ -22,9 +22,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace rex::ui {
 class Presenter;
+struct RawImage;
 }
 
 #if defined(__APPLE__)
@@ -64,8 +66,9 @@ class GuestFrameCapture {
 
   void Run(std::stop_token stop_token);
   void RunContinuous(std::stop_token stop_token);
-  void CaptureAt(size_t index, double target_seconds, double elapsed_seconds);
-  LatestOutcome CaptureLatest(size_t index, double elapsed_seconds);
+  void CaptureAt(size_t index, double target_seconds, double elapsed_seconds,
+                 rex::ui::RawImage& image);
+  LatestOutcome CaptureLatest(size_t index, double elapsed_seconds, rex::ui::RawImage& image);
   void FinishLine(size_t index, const std::string& line, bool ok);
   void WriteMetadataLine(const std::string& line);
 
@@ -78,6 +81,7 @@ class GuestFrameCapture {
   std::mutex metadata_mutex_;
   uint64_t last_checksum_ = 0;  // worker-thread only
   bool have_last_checksum_ = false;
+  std::vector<uint8_t> ppm_buffer_;  // worker-thread only
 };
 
 #else

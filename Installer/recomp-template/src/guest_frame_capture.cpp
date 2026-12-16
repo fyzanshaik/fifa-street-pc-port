@@ -42,6 +42,14 @@ std::string UtcTimestamp() {
   return buffer;
 }
 
+struct PpmBufferReleaser {
+  std::vector<uint8_t>& buffer;
+  ~PpmBufferReleaser() {
+    buffer.clear();
+    buffer.shrink_to_fit();
+  }
+};
+
 }  // namespace
 
 void GuestFrameCapture::Start(rex::ui::Presenter* presenter) {
@@ -98,11 +106,13 @@ void GuestFrameCapture::Stop() {
 }
 
 void GuestFrameCapture::Run(std::stop_token stop_token) {
+  PpmBufferReleaser release_ppm_buffer{ppm_buffer_};
   if (continuous_) {
     RunContinuous(stop_token);
     return;
   }
   const auto start = std::chrono::steady_clock::now();
+  rex::ui::RawImage capture_image;
   for (size_t index = 0; index < std::size(kScheduleSeconds); ++index) {
     const auto deadline = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                       std::chrono::duration<double>(kScheduleSeconds[index]));
@@ -114,7 +124,7 @@ void GuestFrameCapture::Run(std::stop_token stop_token) {
     }
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    CaptureAt(index, kScheduleSeconds[index], elapsed);
+    CaptureAt(index, kScheduleSeconds[index], elapsed, capture_image);
   }
   WriteMetadataLine("# schedule complete");
 }
@@ -127,6 +137,7 @@ void GuestFrameCapture::RunContinuous(std::stop_token stop_token) {
   size_t unique = 0;
   bool have_result = false;
   bool last_ok = false;
+  rex::ui::RawImage capture_image;
 
   while (!stop_token.stop_requested()) {
     // Sleep to the next deadline in small slices so Stop() joins promptly even
@@ -140,7 +151,7 @@ void GuestFrameCapture::RunContinuous(std::stop_token stop_token) {
 
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    const LatestOutcome outcome = CaptureLatest(count, elapsed);
+    const LatestOutcome outcome = CaptureLatest(count, elapsed, capture_image);
     if (outcome.ok && outcome.new_frame) {
       ++unique;
     }
@@ -173,14 +184,14 @@ void GuestFrameCapture::RunContinuous(std::stop_token stop_token) {
 }
 
 GuestFrameCapture::LatestOutcome GuestFrameCapture::CaptureLatest(size_t index,
-                                                                  double elapsed_seconds) {
+                                                                  double elapsed_seconds,
+                                                                  rex::ui::RawImage& image) {
   LatestOutcome outcome;
   std::ostringstream meta;
   meta << std::fixed << std::setprecision(3);
   meta << "frame=" << index << " elapsed=" << elapsed_seconds << "s"
        << " timestamp=" << UtcTimestamp() << " interval_ms=" << interval_ms_;
 
-  rex::ui::RawImage image;
   const bool captured = presenter_ != nullptr && presenter_->CaptureGuestOutput(image);
   if (!captured) {
     // Report the readback failure and keep the previously captured latest.ppm.
@@ -200,14 +211,18 @@ GuestFrameCapture::LatestOutcome GuestFrameCapture::CaptureLatest(size_t index,
     return outcome;
   }
 
-  const fc::Stats stats = fc::ComputeStats(view);
+  fc::Stats stats;
+  if (!fc::SerializePpmAndComputeStats(view, ppm_buffer_, &stats)) {
+    meta << " result=write_failed width=" << image.width << " height=" << image.height
+         << " data_bytes=" << image.data.size();
+    fc::AtomicWriteText(directory_ / "latest-frame.txt", meta.str() + "\n");
+    return outcome;
+  }
   outcome.new_frame = !have_last_checksum_ || stats.fnv1a != last_checksum_;
   last_checksum_ = stats.fnv1a;
   have_last_checksum_ = true;
 
-  std::vector<uint8_t> ppm;
-  if (!fc::SerializePpm(view, ppm) ||
-      !fc::AtomicWriteFile(directory_ / "latest.ppm", ppm)) {
+  if (!fc::AtomicWriteFile(directory_ / "latest.ppm", ppm_buffer_)) {
     meta << " result=write_failed width=" << image.width << " height=" << image.height
          << " data_bytes=" << image.data.size();
     fc::AtomicWriteText(directory_ / "latest-frame.txt", meta.str() + "\n");
@@ -228,7 +243,8 @@ GuestFrameCapture::LatestOutcome GuestFrameCapture::CaptureLatest(size_t index,
   return outcome;
 }
 
-void GuestFrameCapture::CaptureAt(size_t index, double target_seconds, double elapsed_seconds) {
+void GuestFrameCapture::CaptureAt(size_t index, double target_seconds, double elapsed_seconds,
+                                  rex::ui::RawImage& image) {
   std::ostringstream line;
   line << std::fixed << std::setprecision(3);
   line << "frame " << index << " target=" << target_seconds << "s elapsed=" << elapsed_seconds
@@ -240,7 +256,6 @@ void GuestFrameCapture::CaptureAt(size_t index, double target_seconds, double el
     return;
   }
 
-  rex::ui::RawImage image;
   const bool captured = presenter_->CaptureGuestOutput(image);
   if (!captured) {
     // The presenter has no active guest output yet (the guest has not produced
@@ -261,7 +276,13 @@ void GuestFrameCapture::CaptureAt(size_t index, double target_seconds, double el
     return;
   }
 
-  const fc::Stats stats = fc::ComputeStats(view);
+  fc::Stats stats;
+  if (!fc::SerializePpmAndComputeStats(view, ppm_buffer_, &stats)) {
+    line << " result=write_failed width=" << image.width << " height=" << image.height
+         << " data_bytes=" << image.data.size();
+    FinishLine(index, line.str(), false);
+    return;
+  }
   const bool same_as_previous = have_last_checksum_ && stats.fnv1a == last_checksum_;
   last_checksum_ = stats.fnv1a;
   have_last_checksum_ = true;
@@ -270,18 +291,12 @@ void GuestFrameCapture::CaptureAt(size_t index, double target_seconds, double el
   std::snprintf(filename, sizeof(filename), "frame_%02zu_t%ds.ppm", index,
                 static_cast<int>(target_seconds + 0.5));
 
-  std::vector<uint8_t> ppm;
-  bool written = fc::SerializePpm(view, ppm);
-  if (written) {
-    std::ofstream file(directory_ / filename, std::ios::binary | std::ios::trunc);
-    if (file) {
-      file.write(reinterpret_cast<const char*>(ppm.data()), std::streamsize(ppm.size()));
-      written = file.good();
-    } else {
-      written = false;
-    }
-  }
-  if (!written) {
+  std::ofstream file(directory_ / filename, std::ios::binary | std::ios::trunc);
+  file.write(reinterpret_cast<const char*>(ppm_buffer_.data()),
+             std::streamsize(ppm_buffer_.size()));
+  // Complete the fixed-schedule image before publishing its metadata.
+  file.close();
+  if (!file) {
     line << " result=write_failed width=" << image.width << " height=" << image.height
          << " data_bytes=" << image.data.size();
     FinishLine(index, line.str(), false);

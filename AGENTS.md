@@ -65,8 +65,10 @@ It may start before the game and follows each new session automatically; Ctrl+C
 stops the viewer only. Finder launches use separate logs inside the bundle.
 
 Normal play is unbounded. Keep live diagnostics serialized under one operator.
-Do not launch while the owner is away or run benchmarks/heavy builds during a
-manual comparison. Announce the time limit. Stop only the process you launched,
+Unattended testing requires explicit permission. The owner authorized it for
+the current December overnight work only, with isolated saves, local capture,
+offline play and virtual input. Avoid sign-ins, agreements and network modes.
+Keep benchmarks and heavy builds out of manual comparisons. Announce the time limit. Stop only the process you launched,
 gracefully, and preserve its actual exit status. Avoid OS window automation.
 
 ## Repeatable agent smoke check
@@ -83,7 +85,8 @@ python3 scripts/test-macos-agent-check.py
 python3 scripts/run-macos-agent-check.py
 ```
 
-After those pass, with the owner present, announce automatic closure within
+After those pass, with the owner present or explicit unattended permission,
+announce automatic closure within
 90 seconds and run `python3 scripts/run-macos-agent-check.py --live`. Use one
 fresh session per attempt. Never point tests at personal saves or reuse a
 running game. This test uses a disposable copy of the app, fresh user and cache

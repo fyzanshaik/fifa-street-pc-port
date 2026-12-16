@@ -507,6 +507,12 @@ This reads local files only and requires two new nonblack frames with
 distinct RGB checksums. Allow at least two capture intervals plus processing
 time. The JSON result describes the samples observed during verification.
 
+Run `bash scripts/macos-capture-benchmark.sh` to compare the previous and
+current CPU encoders on synthetic 720p images. It checks byte and statistics
+equality, times tight and padded rows, and measures a separate local write.
+This excludes GPU readback and gameplay. The current encoder reuses storage
+and packs RGB with ARM NEON on Apple Silicon, with a scalar fallback.
+
 To prove the guest actually renders, the app has an opt-in diagnostic that reads
 the guest output image through the SDK's existing presenter readback
 (`rex::ui::Presenter::CaptureGuestOutput`). It runs entirely inside the process -

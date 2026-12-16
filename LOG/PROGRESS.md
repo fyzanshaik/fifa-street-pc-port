@@ -1255,6 +1255,25 @@ isolation, verifier failure and a forced-stop test double. A mock initially
 patched a copied runpy namespace. Patching the function globals corrected
 the fixture. No live session required a forced stop.
 
+## Capture optimization and verification, 17 December 2026
+
+Continuous recording allocated new frame storage and traversed the raw pixels
+twice. Reusing buffers and combining RGB packing with statistics reduced
+synthetic 720p CPU time by 26–27% with identical bytes and checksums. See
+[benchmark and follow-ups](../docs/MACOS-PERF-AUDIT-2026-12.md).
+The capture fixture passed including scalar parity, padded rows, overflow
+and reuse, also under ASan and UBSan. The verifier fixture passed. Review
+restored close-before-metadata ordering for scheduled PPM writes and made
+the benchmark refuse an existing scratch directory.
+
+After host rebuilds and package verification the optimized and final reviewed
+apps passed the same live check in 23.623 and 22.678 seconds. Both games
+exited 0 with valid post-release frames 20 and 19 respectively. The
+[five-run summary](evidence/20261217-macos-agent-check.json) records the
+different probe versions. Native memory hooks remained off. This establishes
+repeated startup and driver access. Testing a visible menu response and actual
+play requires a longer interactive session.
+
 ## Next work
 
 - Use the installed app for a manual match, then validate save/reload, longer

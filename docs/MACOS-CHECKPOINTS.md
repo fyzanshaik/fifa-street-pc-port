@@ -16,6 +16,7 @@ ancestry difference.
 | Mac renderer | The fourth SDK patch preserves the upstream Vulkan texture-size fix as shipped in `df5f8ef`. All 384 translator cases pass. The [test evidence](../LOG/evidence/macos-vulkan-texture-fetch.json) includes a failing control. A title screen alone cannot confirm the affected UI rendering. |
 | Native copy and fill | Adapted the three memory hooks from `cf5203c` with conservative bounds and [two opt-ins](BUILDING-MACOS.md#experimental-memory-routines). Real headers, stub originals and a separate linked game module checked. Keep disabled until controlled in-game comparison. |
 | Agent checks | The [live probe](../AGENTS.md#repeatable-agent-smoke-check) provides a fresh profile, frame validation and a single input sequence. Read the [engineering record](../LOG/PROGRESS.md) for actual outcomes. |
+| Capture overhead | Reuse image and PPM buffers, pack RGB and measure color statistics together, then hash the packed rows. See the [measured CPU savings and SDK follow-ups](MACOS-PERF-AUDIT-2026-12.md). This path is idle in normal play. |
 
 ## Upstream changes held back
 
