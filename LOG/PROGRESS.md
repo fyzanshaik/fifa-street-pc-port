@@ -1285,6 +1285,17 @@ Chivas played independently. The game closed cleanly within four minutes.
 A tutorial image lingered across inputs, so scripted setup must tolerate
 delayed displays. No persistent broker or terminal score was tested here.
 
+## Native memory startup check, 17 December 2026
+
+We refreshed the host of the isolated linked candidate and reran bundle and
+supported-input preflight. Only the game module differed from the canonical
+app. [Four launches](evidence/20261217-native-startup.json) on AC power,
+hooks off/on/on/off, reached the title and exited 0. Peak sampled RSS varied
+from 449,200 to 465,440 KiB with hooks off and 441,472 to 459,952 KiB with
+hooks on. Those ranges overlap. The runs sampled startup only and did not
+count calls through the hooks. Keep them off by default until matched gameplay
+and memory measurements justify changing that choice.
+
 ## Next work
 
 - Use the installed app for a manual match, then validate save/reload, longer

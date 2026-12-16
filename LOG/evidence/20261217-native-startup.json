@@ -1,0 +1,46 @@
+{
+  "date_local": "2026-12-17",
+  "host": "Apple M5, 16 GB, macOS 26.7.3",
+  "host_sha256": "9d2fbc0361681a1edffb20629487ae4b5cd49f6bc71a5a0e98b2fcfbf88020d2",
+  "candidate_guest_module_sha256": "57667b1aa662bd59afbfcaba50e455b0871e1b77c3f484466786b2b3a639ad36",
+  "protocol": "Same isolated linked candidate with REX_NATIVE_LIBC_HOOKS=0 or 1. Fresh app copy, HOME, user data and cache. No input. Guest capture every 500 ms. 47 ps -o etime=,rss=,time= samples spaced by sleep 0.5 then SIGTERM. Times in minutes:seconds.",
+  "limits": "Two startups per setting. Samples miss transient peaks. No call count, page footprint, gameplay, persistent cache or thermal controls. Title appearance judged visually. Do not infer a speedup or memory improvement.",
+  "runs": [
+    {
+      "native": false,
+      "peak_sampled_rss_kib": 465440,
+      "last_elapsed": "00:23",
+      "last_process_cpu": "0:45.48",
+      "last_capture": 44,
+      "title_observed": true,
+      "exit": 0
+    },
+    {
+      "native": true,
+      "peak_sampled_rss_kib": 459952,
+      "last_elapsed": "00:23",
+      "last_process_cpu": "0:46.57",
+      "last_capture": 46,
+      "title_observed": true,
+      "exit": 0
+    },
+    {
+      "native": true,
+      "peak_sampled_rss_kib": 441472,
+      "last_elapsed": "00:24",
+      "last_process_cpu": "0:46.65",
+      "last_capture": 45,
+      "title_observed": true,
+      "exit": 0
+    },
+    {
+      "native": false,
+      "peak_sampled_rss_kib": 449200,
+      "last_elapsed": "00:24",
+      "last_process_cpu": "0:46.54",
+      "last_capture": 45,
+      "title_observed": true,
+      "exit": 0
+    }
+  ]
+}
