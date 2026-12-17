@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import restreet
+from restreet_env import pitch as P
 from restreet_env import session as S
 
 
@@ -68,12 +70,18 @@ class FakePad:
         self.closed = True
 
 
-def make_app(root, name="FIFA Street.app", native_capable=False):
+def make_app(root, name="FIFA Street.app", native_capable=False,
+             pitch_capable=False):
     app = Path(root) / name
     macos = app / "Contents/MacOS"
     macos.mkdir(parents=True)
     (macos / "fifastreet").write_bytes(b"fake-host")
-    module = b"REX_NATIVE_LIBC_HOOKS\x00" if native_capable else b"normal-module"
+    markers = []
+    if native_capable:
+        markers.append(b"REX_NATIVE_LIBC_HOOKS\x00")
+    if pitch_capable:
+        markers.append(b"RESTREET_PITCH_FILE\x00")
+    module = b"".join(markers) or b"normal-module"
     (macos / "libfifastreet_fifadllzf_xex.dylib").write_bytes(module)
     game_data = macos / "GameData"
     game_data.mkdir()
@@ -92,6 +100,401 @@ def run_cli(argv):
     text = stdout.getvalue().strip()
     payload = json.loads(text) if text else None
     return status, payload, stderr.getvalue()
+
+
+def write_frame_meta(frames, frame):
+    path = Path(frames) / "latest-frame.txt"
+    text = (
+        f"frame={frame} elapsed=1.000s timestamp=2026-01-01T00:00:00Z "
+        "interval_ms=500 result=ok width=4 height=3 stride=16 data_bytes=48 "
+        "nonblack=12/12 max_channel=200 checksum=abc new_frame=yes file=latest.ppm\n"
+    )
+    temp = path.with_name("." + path.name + ".test.tmp")
+    temp.write_text(text, encoding="ascii")
+    os.replace(temp, path)
+
+
+def write_pitch_file(path, seq=1, age_ms=0.0, rejected=0, tick=None):
+    data = bytearray(P.FILE_SIZE)
+    struct.pack_into("<8sQQ", data, 0, P.MAGIC, seq, rejected)
+    if seq:
+        mono = time.clock_gettime_ns(time.CLOCK_MONOTONIC) - int(
+            age_ms * 1_000_000)
+        raw = bytearray(P.SAMPLE_SIZE)
+        P.SAMPLE_STRUCT.pack_into(
+            raw, 0, seq if tick is None else tick, 1, 2, 0, 48, 12.5,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2,
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1)
+        P.PLAYER_STRUCT.pack_into(raw, P.SAMPLE_STRUCT.size,
+                                  0, 0, 0.5, 0.25390625, 0.0)
+        offset = P.HEADER_SIZE + (seq % P.SLOT_COUNT) * P.SLOT_SIZE
+        struct.pack_into("<QQ", data, offset, seq, mono)
+        data[offset + 16:offset + 16 + P.SAMPLE_SIZE] = raw
+    Path(path).write_bytes(data)
+
+
+def make_running_session(logs, session_id="capture-test", deadline=30.0):
+    directory = Path(logs) / session_id
+    frames = directory / "frames"
+    frames.mkdir(parents=True)
+    (directory / "session.json").write_text(json.dumps({
+        "session_id": session_id, "state": "running", "preset": "normal",
+        "seconds": 30, "deadline_unix": S.wall_time() + deadline,
+        "action_deadline_unix": S.wall_time() + max(0.0, deadline - S.STOP_GRACE_SECONDS),
+    }))
+    return directory, frames
+
+
+class FakeCaptureWorker:
+    def __init__(self, frames, ack_delay=0.0, keep_ack=False, write_frame=True,
+                 ack_content=None):
+        self.frames = Path(frames)
+        self.ack_delay = ack_delay
+        self.keep_ack = keep_ack
+        self.write_frame = write_frame
+        self.frame = S.read_last_frame_index(self.frames)
+        index = 0 if self.frame is None else self.frame + 1
+        self.ack_content = (f"paused next_frame={index}\n".encode("ascii")
+                            if ack_content is None else ack_content)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+
+    def _run(self):
+        request = self.frames / "pause.request"
+        ack = self.frames / "pause.ack"
+        was_acked = False
+        while not self._stop.is_set():
+            if request.is_file():
+                if not ack.exists():
+                    if self.ack_delay:
+                        self._stop.wait(self.ack_delay)
+                        if self._stop.is_set():
+                            return
+                    temp = ack.with_name(".pause.ack.tmp")
+                    temp.write_bytes(self.ack_content)
+                    os.replace(temp, ack)
+                was_acked = True
+            elif was_acked:
+                if not self.keep_ack and ack.exists():
+                    ack.unlink()
+                if self.write_frame:
+                    self.frame = 0 if self.frame is None else self.frame + 1
+                    write_frame_meta(self.frames, self.frame)
+                was_acked = False
+            else:
+                self._stop.wait(0.005)
+                continue
+            self._stop.wait(0.005)
+
+
+class CapturePauseTests(unittest.TestCase):
+    def test_wrong_pause_index_releases_request(self):
+        with tempfile.TemporaryDirectory() as raw, patch.object(S, "LOGS_DIR", Path(raw)):
+            directory, frames = make_running_session(raw)
+            write_frame_meta(frames, 4)
+            worker = FakeCaptureWorker(frames, ack_content=b"paused next_frame=4\n").start()
+            try:
+                with self.assertRaisesRegex(S.SessionError, "mismatches frame"):
+                    S.capture_pause("capture-test", 1.0)
+                self.assertFalse((frames / "pause.request").exists())
+                self.assertFalse((directory / S.CAPTURE_PAUSE_STATE).exists())
+            finally:
+                worker.stop()
+
+    def test_capture_pause_resume_cli_flow(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, frames = make_running_session(logs)
+            write_frame_meta(frames, 4)
+            worker = FakeCaptureWorker(frames).start()
+            try:
+                with patch.object(S, "LOGS_DIR", logs):
+                    code, paused, _ = run_cli([
+                        "capture", "--session", "capture-test", "pause", "--timeout", "1.0"])
+                    self.assertEqual(code, 0)
+                    self.assertEqual(paused, {
+                        "ok": True, "session_id": "capture-test", "paused": True,
+                        "before_frame": 4, "after_frame": 4})
+                    self.assertTrue((frames / "pause.request").is_file())
+                    self.assertTrue((frames / "pause.ack").is_file())
+                    with patch.object(restreet, "call_observe") as observe:
+                        obs_code, obs, _ = run_cli(["observe", "--session", "capture-test"])
+                    self.assertEqual(obs_code, 1)
+                    self.assertFalse(obs["ok"])
+                    self.assertIn("paused", obs["error"])
+                    observe.assert_not_called()
+                    again_code, again, _ = run_cli([
+                        "capture", "--session", "capture-test", "pause"])
+                    self.assertEqual(again_code, 1)
+                    self.assertIn("already paused", again["error"])
+
+                    resume_code, resumed, _ = run_cli([
+                        "capture", "--session", "capture-test", "resume", "--timeout", "1.0"])
+                    self.assertEqual(resume_code, 0)
+                    self.assertEqual(resumed, {
+                        "ok": True, "session_id": "capture-test", "paused": False,
+                        "before_frame": 4, "after_frame": 5})
+                    self.assertFalse((frames / "pause.request").exists())
+                    self.assertFalse((frames / "pause.ack").exists())
+                    self.assertFalse((directory / S.CAPTURE_PAUSE_STATE).exists())
+                    with patch.object(restreet, "call_observe",
+                                      return_value={"ok": True, "frame": 5}) as observe:
+                        obs_code, _, _ = run_cli(["observe", "--session", "capture-test"])
+                    self.assertEqual(obs_code, 0)
+                    observe.assert_called_once()
+            finally:
+                worker.stop()
+
+    def test_capture_pause_timeout_without_ack_cleans_request(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, frames = make_running_session(logs)
+            write_frame_meta(frames, 2)
+            started = time.monotonic()
+            with patch.object(S, "LOGS_DIR", logs):
+                code, payload, _ = run_cli([
+                    "capture", "--session", "capture-test", "pause", "--timeout", "0.15"])
+            elapsed = time.monotonic() - started
+            self.assertEqual(code, 1)
+            self.assertFalse(payload["ok"])
+            self.assertFalse(payload["paused"])
+            self.assertIn("timeout", payload["error"])
+            self.assertEqual(payload["before_frame"], 2)
+            self.assertLess(elapsed, 1.5)
+            self.assertFalse((frames / "pause.request").exists())
+            self.assertFalse((frames / "pause.ack").exists())
+            self.assertFalse((directory / S.CAPTURE_PAUSE_STATE).exists())
+            with patch.object(S, "LOGS_DIR", logs):
+                resume_code, resume, _ = run_cli([
+                    "capture", "--session", "capture-test", "resume", "--timeout", "0.1"])
+            self.assertEqual(resume_code, 1)
+            self.assertIn("not paused", resume["error"])
+
+    def test_capture_pause_honors_session_deadline(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, frames = make_running_session(logs, deadline=0.2)
+            started = time.monotonic()
+            with patch.object(S, "LOGS_DIR", logs):
+                code, payload, _ = run_cli([
+                    "capture", "--session", "capture-test", "pause", "--timeout", "5.0"])
+            elapsed = time.monotonic() - started
+            self.assertEqual(code, 1)
+            self.assertIn("timeout", payload["error"])
+            self.assertLess(elapsed, 1.0)
+            self.assertFalse((frames / "pause.request").exists())
+
+    def test_capture_rejects_stale_ack_request_and_state(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, frames = make_running_session(logs)
+            write_frame_meta(frames, 3)
+            ack = frames / "pause.ack"
+            ack.write_text("stale\n")
+            with patch.object(S, "LOGS_DIR", logs):
+                code, payload, _ = run_cli([
+                    "capture", "--session", "capture-test", "pause", "--timeout", "0.1"])
+            self.assertEqual(code, 1)
+            self.assertIn("stale capture pause ack", payload["error"])
+            self.assertFalse((frames / "pause.request").exists())
+            self.assertFalse((directory / S.CAPTURE_PAUSE_STATE).exists())
+            with patch.object(restreet, "call_observe") as observe, \
+                 patch.object(S, "LOGS_DIR", logs):
+                obs_code, obs, _ = run_cli(["observe", "--session", "capture-test"])
+            self.assertEqual(obs_code, 1)
+            self.assertIn("paused", obs["error"])
+            observe.assert_not_called()
+            ack.unlink()
+            request = frames / "pause.request"
+            request.write_text("stale\n")
+            with patch.object(S, "LOGS_DIR", logs):
+                code, payload, _ = run_cli([
+                    "capture", "--session", "capture-test", "pause", "--timeout", "0.1"])
+            self.assertEqual(code, 1)
+            self.assertIn("stale capture pause request", payload["error"])
+            request.unlink()
+            with patch.object(S, "LOGS_DIR", logs):
+                code, payload, _ = run_cli([
+                    "capture", "--session", "capture-test", "resume", "--timeout", "0.1"])
+            self.assertEqual(code, 1)
+            self.assertIn("not paused", payload["error"])
+            state = directory / S.CAPTURE_PAUSE_STATE
+            state.write_text(json.dumps({"paused": True, "frame": 3, "before_frame": 3}))
+            with patch.object(S, "LOGS_DIR", logs):
+                code, payload, _ = run_cli([
+                    "capture", "--session", "capture-test", "resume", "--timeout", "0.1"])
+            self.assertEqual(code, 1)
+            self.assertIn("stale capture pause state", payload["error"])
+            with patch.object(restreet, "call_observe") as observe, \
+                 patch.object(S, "LOGS_DIR", logs):
+                code, payload, _ = run_cli(["observe", "--session", "capture-test"])
+            self.assertEqual(code, 1)
+            self.assertIn("paused", payload["error"])
+            observe.assert_not_called()
+
+    def test_capture_resume_rejects_frame_change_and_requires_newer_frame(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, frames = make_running_session(logs)
+            write_frame_meta(frames, 7)
+            worker = FakeCaptureWorker(frames, write_frame=False).start()
+            try:
+                with patch.object(S, "LOGS_DIR", logs):
+                    code, paused, _ = run_cli([
+                        "capture", "--session", "capture-test", "pause", "--timeout", "1.0"])
+                    self.assertEqual(code, 0)
+                    self.assertEqual(paused["after_frame"], 7)
+                    started = time.monotonic()
+                    resume_code, resume, _ = run_cli([
+                        "capture", "--session", "capture-test", "resume", "--timeout", "0.15"])
+                    elapsed = time.monotonic() - started
+            finally:
+                worker.stop()
+            self.assertEqual(resume_code, 1)
+            self.assertFalse(resume["ok"])
+            self.assertIn("new frame timeout", resume["error"])
+            self.assertEqual(resume["before_frame"], 7)
+            self.assertEqual(resume["after_frame"], 7)
+            self.assertLess(elapsed, 1.5)
+            self.assertFalse((frames / "pause.request").exists())
+            self.assertFalse((frames / "pause.ack").exists())
+            self.assertFalse((directory / S.CAPTURE_PAUSE_STATE).exists())
+
+            with tempfile.TemporaryDirectory() as raw2:
+                logs = Path(raw2)
+                directory, frames = make_running_session(logs)
+                write_frame_meta(frames, 3)
+                (frames / "pause.request").write_text("pause\n")
+                (frames / "pause.ack").write_text("ack\n")
+                (directory / S.CAPTURE_PAUSE_STATE).write_text(json.dumps(
+                    {"paused": True, "frame": 2, "before_frame": 2}))
+                with patch.object(S, "LOGS_DIR", logs):
+                    code, payload, _ = run_cli([
+                        "capture", "--session", "capture-test", "resume", "--timeout", "0.1"])
+                self.assertEqual(code, 1)
+                self.assertIn("stale capture pause state", payload["error"])
+
+    def test_capture_resume_ack_drop_timeout_keeps_paused_state(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, frames = make_running_session(logs)
+            write_frame_meta(frames, 1)
+            worker = FakeCaptureWorker(frames, keep_ack=True, write_frame=False).start()
+            try:
+                with patch.object(S, "LOGS_DIR", logs):
+                    code, paused, _ = run_cli([
+                        "capture", "--session", "capture-test", "pause", "--timeout", "1.0"])
+                    self.assertEqual(code, 0)
+                    resume_code, resume, _ = run_cli([
+                        "capture", "--session", "capture-test", "resume", "--timeout", "0.15"])
+            finally:
+                worker.stop()
+            self.assertEqual(resume_code, 1)
+            self.assertTrue(resume["paused"])
+            self.assertIn("ack drop timeout", resume["error"])
+            self.assertEqual(resume["before_frame"], 1)
+            self.assertFalse((frames / "pause.request").exists())
+            self.assertTrue((frames / "pause.ack").exists())
+            self.assertTrue((directory / S.CAPTURE_PAUSE_STATE).exists())
+            with patch.object(restreet, "call_observe") as observe, \
+                 patch.object(S, "LOGS_DIR", logs):
+                obs_code, obs, _ = run_cli(["observe", "--session", "capture-test"])
+            self.assertEqual(obs_code, 1)
+            self.assertIn("paused", obs["error"])
+            observe.assert_not_called()
+
+    def test_capture_serializes_callers_and_rejects_non_running_session(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, frames = make_running_session(logs)
+            write_frame_meta(frames, 2)
+            with patch.object(S, "LOGS_DIR", logs):
+                fd = S._acquire_capture_lock(directory, S.monotonic() + 1.0)
+                try:
+                    started = time.monotonic()
+                    code, payload, _ = run_cli([
+                        "capture", "--session", "capture-test", "pause", "--timeout", "0.1"])
+                    elapsed = time.monotonic() - started
+                finally:
+                    S._release_capture_lock(fd)
+            self.assertEqual(code, 1)
+            self.assertFalse(payload["ok"])
+            self.assertIn("busy", payload["error"])
+            self.assertLess(elapsed, 1.0)
+            self.assertFalse((frames / "pause.request").exists())
+            meta = json.loads((directory / "session.json").read_text())
+            meta["state"] = "exited"
+            (directory / "session.json").write_text(json.dumps(meta))
+            with patch.object(S, "LOGS_DIR", logs):
+                for mode in ("pause", "resume"):
+                    code, payload, _ = run_cli([
+                        "capture", "--session", "capture-test", mode, "--timeout", "0.1"])
+                    self.assertEqual(code, 1)
+                    self.assertFalse(payload["ok"])
+                    self.assertIn("not running", payload["error"])
+            self.assertFalse((frames / "pause.request").exists())
+            self.assertFalse((directory / S.CAPTURE_PAUSE_STATE).exists())
+
+    def test_start_cleanup_removes_pause_files_after_live_shutdown(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            logs = root / "logs"
+            app = make_app(root / "out")
+            fake_game = FakeGame()
+            fake_pad = FakePad("unused")
+            output = io.StringIO()
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "preflight_app", lambda path: None), \
+                 patch.object(S, "create_pad", return_value=fake_pad), \
+                 patch.object(S.subprocess, "Popen", return_value=fake_game), \
+                 patch.object(S, "_stdin_should_monitor", return_value=False):
+                result = {}
+
+                def run_start():
+                    result["code"] = S.start_session(
+                        30, app=app, preset="normal", output=output)
+
+                thread = threading.Thread(target=run_start, daemon=True)
+                thread.start()
+                deadline = time.monotonic() + 5.0
+                session_id = None
+                while time.monotonic() < deadline:
+                    if logs.exists():
+                        for entry in logs.iterdir():
+                            if ((entry / "session.json").exists()
+                                    and output.getvalue().strip()):
+                                session_id = entry.name
+                                break
+                    if session_id is not None:
+                        break
+                    time.sleep(0.01)
+                self.assertIsNotNone(session_id)
+                directory = logs / session_id
+                frames = directory / "frames"
+                (frames / S.CAPTURE_PAUSE_REQUEST).write_text("pause\n")
+                (frames / S.CAPTURE_PAUSE_ACK).write_text("ack\n")
+                (directory / S.CAPTURE_PAUSE_STATE).write_text(json.dumps(
+                    {"paused": True, "frame": 0, "before_frame": 0}))
+                self.assertTrue(S.capture_pause_active(directory, frames))
+                stop_code, stopped, _ = run_cli(
+                    ["stop", "--session", session_id])
+                self.assertEqual(stop_code, 0)
+                self.assertTrue(stopped["stopping"])
+                thread.join(timeout=5.0)
+                self.assertFalse(thread.is_alive())
+            self.assertEqual(result["code"], 0)
+            self.assertTrue(fake_game.terminated)
+            self.assertFalse((frames / S.CAPTURE_PAUSE_REQUEST).exists())
+            self.assertFalse((frames / S.CAPTURE_PAUSE_ACK).exists())
+            self.assertFalse((directory / S.CAPTURE_PAUSE_STATE).exists())
 
 
 class SessionUnitTests(unittest.TestCase):
@@ -147,6 +550,7 @@ class SessionUnitTests(unittest.TestCase):
             base = {
                 "PATH": "/usr/bin",
                 "RESTREET_CAPTURE_DIR": "/personal/frames",
+                "RESTREET_CAPTURE_ALLOW_PAUSE": "0",
                 "RESTREET_OTHER": "x",
                 "REX_NATIVE_LIBC_HOOKS": "1",
                 "REX_OTHER": "x",
@@ -161,6 +565,7 @@ class SessionUnitTests(unittest.TestCase):
                 self.assertNotIn(key, normal)
             self.assertEqual(normal["RESTREET_CAPTURE_DIR"], str(frames))
             self.assertEqual(normal["RESTREET_CAPTURE_INTERVAL_MS"], "500")
+            self.assertEqual(normal["RESTREET_CAPTURE_ALLOW_PAUSE"], "1")
             self.assertEqual(normal["RESTREET_CONTROL_MODE"], "agent-cpu")
             self.assertEqual(normal["RESTREET_CONTROL_SOCKET"], str(socket_path))
             self.assertEqual(normal["XDG_DATA_HOME"], str(session / "xdg"))
@@ -170,6 +575,58 @@ class SessionUnitTests(unittest.TestCase):
             native = S.build_game_environment(session, frames, socket_path, "native", base)
             self.assertEqual(native["REX_NATIVE_LIBC_HOOKS"], "1")
             self.assertEqual(native["RESTREET_CONTROL_MODE"], "agent-cpu")
+
+    def test_environment_telemetry_opt_in_and_pitch_marker_guard(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            session = root / "session"
+            frames = session / "frames"
+            socket_path = root / "pad.sock"
+            plain = make_app(root / "plain")
+            capable = make_app(root / "capable", pitch_capable=True)
+            base = {
+                "PATH": "/usr/bin",
+                "RESTREET_PITCH_FILE": "/inherited/pitch.bin",
+                "RESTREET_OTHER": "x",
+            }
+            normal = S.build_game_environment(
+                session, frames, socket_path, "normal", base)
+            self.assertNotIn("RESTREET_PITCH_FILE", normal)
+            enabled = S.build_game_environment(
+                session, frames, socket_path, "normal", base, telemetry=True)
+            expected = str(session / S.PITCH_FILE_NAME)
+            self.assertEqual(enabled["RESTREET_PITCH_FILE"], expected)
+            self.assertTrue(os.path.isabs(enabled["RESTREET_PITCH_FILE"]))
+            self.assertNotEqual(enabled["RESTREET_PITCH_FILE"],
+                                base["RESTREET_PITCH_FILE"])
+            self.assertFalse(S.has_pitch_telemetry_module(plain))
+            self.assertTrue(S.has_pitch_telemetry_module(capable))
+            self.assertEqual(
+                S.resolve_app(capable, "normal", telemetry=True), capable.resolve())
+            self.assertEqual(S.resolve_app(plain, "normal"), plain.resolve())
+            with self.assertRaisesRegex(S.SessionError, "telemetry"):
+                S.resolve_app(plain, "normal", telemetry=True)
+
+    def test_capture_locked_metadata_keeps_original_deadline(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, _ = make_running_session(logs)
+
+            def fake_lock(path, deadline):
+                self.assertEqual(deadline, 1001.0)
+                return os.open(
+                    str(Path(path) / S.CAPTURE_LOCK_NAME),
+                    os.O_CREAT | os.O_RDWR, 0o600)
+
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "monotonic", side_effect=[1000.0, 1000.9]), \
+                 patch.object(S, "_acquire_capture_lock", side_effect=fake_lock):
+                _, _, deadline, lock_fd = S._capture_locked_metadata(
+                    "capture-test", 1.0)
+            try:
+                self.assertEqual(deadline, 1001.0)
+            finally:
+                S._release_capture_lock(lock_fd)
 
     def test_arguments_and_disposable_bundle_without_game_data(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -898,12 +1355,146 @@ class SessionCLITests(unittest.TestCase):
             self.assertFalse(payload["ok"])
             observe.assert_not_called()
 
+    def test_start_telemetry_cli_guard_and_environment(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            logs = root / "logs"
+            plain = make_app(root / "out")
+            capable = make_app(root / "pitch", pitch_capable=True)
+            spawned = []
+
+            def fake_popen(arguments, **kwargs):
+                spawned.append((arguments, kwargs))
+                return FakeGame(exit_immediately=True, exit_code=0)
+
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "preflight_app", lambda path: None), \
+                 patch.object(S, "create_pad",
+                              side_effect=AssertionError("not ready")), \
+                 patch.object(S.subprocess, "Popen", side_effect=fake_popen), \
+                 patch.object(S, "_stdin_should_monitor", return_value=False), \
+                 patch.dict(os.environ, {
+                     "RESTREET_PITCH_FILE": "/inherited/pitch.bin"}):
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(plain)])
+                self.assertEqual(code, 1)
+                self.assertEqual(len(spawned), 1)
+                self.assertNotIn("RESTREET_PITCH_FILE", spawned[0][1]["env"])
+                meta = json.loads(
+                    (logs / payload["session_id"] / "session.json").read_text())
+                self.assertFalse(meta.get("telemetry"))
+
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(capable),
+                    "--telemetry"])
+                self.assertEqual(code, 1)
+                self.assertEqual(len(spawned), 2)
+                session_path = logs / payload["session_id"]
+                env = spawned[1][1]["env"]
+                self.assertEqual(env["RESTREET_PITCH_FILE"],
+                                 str(session_path / "pitch.bin"))
+                self.assertTrue(os.path.isabs(env["RESTREET_PITCH_FILE"]))
+                self.assertNotEqual(env["RESTREET_PITCH_FILE"],
+                                    "/inherited/pitch.bin")
+                meta = json.loads(
+                    (session_path / "session.json").read_text())
+                self.assertTrue(meta["telemetry"])
+
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(plain),
+                    "--telemetry"])
+                self.assertEqual(code, 1)
+                self.assertFalse(payload["ok"])
+                self.assertIn("telemetry", payload["error"])
+                self.assertEqual(len(spawned), 2)
+
+    def test_pitch_cli_running_paused_after_and_errors(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, frames = make_running_session(
+                logs, session_id="pitch-test")
+            with patch.object(S, "LOGS_DIR", logs):
+                code, result, _ = run_cli(["pitch", "--session", "pitch-test"])
+                self.assertEqual(code, 1)
+                self.assertIn("--telemetry", result["error"])
+            meta = directory / "session.json"
+            meta.write_text(json.dumps(dict(json.loads(meta.read_text()), telemetry=True)))
+            write_pitch_file(directory / "pitch.bin", seq=5,
+                             rejected=2, tick=55)
+            (frames / "latest.ppm").write_bytes(b"not an image")
+            (frames / S.CAPTURE_PAUSE_REQUEST).write_text("pause\n")
+            (frames / S.CAPTURE_PAUSE_ACK).write_text("ack\n")
+            (directory / S.CAPTURE_PAUSE_STATE).write_text(json.dumps(
+                {"paused": True, "frame": 4, "before_frame": 4}))
+            self.assertTrue(S.capture_pause_active(directory, frames))
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(restreet, "call_observe",
+                              side_effect=AssertionError("no images")), \
+                 patch.object(S, "send_control_request",
+                              side_effect=AssertionError("no input")):
+                code, payload, _ = run_cli([
+                    "pitch", "--session", "pitch-test"])
+                self.assertEqual(code, 0)
+                self.assertTrue(payload["ok"])
+                self.assertEqual(payload["seq"], 5)
+                self.assertEqual(payload["rejected"], 2)
+                self.assertEqual(payload["tick"], 55)
+                self.assertLessEqual(payload["age_ms"], 300)
+                self.assertEqual(payload["players"], [[0, 0, 0.5, 0.25, 0.0]])
+                after_code, after_result, _ = run_cli([
+                    "pitch", "--session", "pitch-test", "--after", "4", "--full-precision"])
+                self.assertEqual(after_code, 0)
+                self.assertEqual(after_result["seq"], 5)
+                self.assertEqual(after_result["players"][0][3], 0.25390625)
+                same_code, same_result, _ = run_cli([
+                    "pitch", "--session", "pitch-test", "--after", "5"])
+                self.assertEqual(same_code, 1)
+                self.assertFalse(same_result["ok"])
+                self.assertEqual(same_result["error"], "not_newer")
+                bad_code, bad_result, _ = run_cli([
+                    "pitch", "--session", "pitch-test", "--after", "-1"])
+                self.assertEqual(bad_code, 1)
+                self.assertIn("after", bad_result["error"])
+                write_pitch_file(directory / "pitch.bin", seq=5,
+                                 age_ms=301, rejected=7)
+                stale_code, stale_result, _ = run_cli([
+                    "pitch", "--session", "pitch-test"])
+                self.assertEqual(stale_code, 1)
+                self.assertFalse(stale_result["ok"])
+                self.assertIn("stale", stale_result["error"])
+                self.assertEqual(stale_result["rejected"], 7)
+                (directory / "pitch.bin").unlink()
+                missing_code, missing_result, _ = run_cli([
+                    "pitch", "--session", "pitch-test"])
+                self.assertEqual(missing_code, 1)
+                self.assertFalse(missing_result["ok"])
+                self.assertEqual(missing_result["error"], "missing")
+            self.assertEqual((frames / "latest.ppm").read_bytes(),
+                             b"not an image")
+            self.assertTrue(S.capture_pause_active(directory, frames))
+
+            exited_dir, _ = make_running_session(
+                logs, session_id="exited-test")
+            write_pitch_file(exited_dir / "pitch.bin")
+            meta = json.loads((exited_dir / "session.json").read_text())
+            meta["state"] = "exited"
+            (exited_dir / "session.json").write_text(json.dumps(meta))
+            with patch.object(S, "LOGS_DIR", logs):
+                code, payload, _ = run_cli([
+                    "pitch", "--session", "exited-test"])
+            self.assertEqual(code, 1)
+            self.assertFalse(payload["ok"])
+            self.assertIn("not running", payload["error"])
+
     def test_invalid_session_ids_fail_all_commands(self):
         for argv in (
             ["status", "--session", "../x"],
             ["act", "--session", "../x", "--buttons", "Start"],
             ["stop", "--session", "../x"],
             ["observe", "--session", "../x"],
+            ["pitch", "--session", "../x"],
+            ["capture", "--session", "../x", "pause"],
+            ["capture", "--session", "../x", "resume"],
         ):
             code, payload, _ = run_cli(argv)
             self.assertEqual(code, 1)

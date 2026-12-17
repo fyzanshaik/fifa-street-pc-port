@@ -29,6 +29,8 @@ DEFAULT_APP = BUILD / "out/FIFA Street.app"
 NATIVE_CANDIDATE_APP = BUILD / "native-libc/out/FIFA Street.app"
 NATIVE_GUEST_MODULE = "Contents/MacOS/libfifastreet_fifadllzf_xex.dylib"
 NATIVE_LIBC_MARKER = b"REX_NATIVE_LIBC_HOOKS"
+PITCH_FILE_NAME = "pitch.bin"
+PITCH_FILE_MARKER = b"RESTREET_PITCH_FILE"
 AGENT_CHECK = SCRIPTS / "run-macos-agent-check.py"
 
 MIN_SECONDS = 30.0
@@ -36,6 +38,13 @@ MAX_SECONDS = 900.0
 STOP_GRACE_SECONDS = 8.0
 BRIDGE_READY_SECONDS = 20.0
 CAPTURE_INTERVAL_MS = 500
+CAPTURE_PAUSE_REQUEST = "pause.request"
+CAPTURE_PAUSE_ACK = "pause.ack"
+CAPTURE_PAUSE_STATE = "capture-pause.json"
+CAPTURE_LOCK_NAME = "capture.lock"
+CAPTURE_POLL_SECONDS = 0.02
+CAPTURE_METADATA_MAX_BYTES = 4096
+CAPTURE_FRAME_RE = re.compile(r"^frame=(0|[1-9][0-9]*)(?: |$)")
 MIN_HOLD_MS = 40
 MAX_HOLD_MS = 3000
 PRESETS = ("normal", "native")
@@ -203,7 +212,11 @@ def has_native_libc_module(app):
     return _file_contains(app / NATIVE_GUEST_MODULE, NATIVE_LIBC_MARKER)
 
 
-def resolve_app(app, preset):
+def has_pitch_telemetry_module(app):
+    return _file_contains(Path(app) / NATIVE_GUEST_MODULE, PITCH_FILE_MARKER)
+
+
+def resolve_app(app, preset, telemetry=False):
     preset = validate_preset(preset)
     if app is not None and not str(app).strip():
         raise SessionError("app path is empty")
@@ -216,9 +229,13 @@ def resolve_app(app, preset):
         if not candidate.is_dir() or not has_native_libc_module(candidate):
             raise SessionError(
                 "native preset requires an opt-in native-libc candidate module")
-        return candidate
-    target = Path(app).expanduser() if app is not None else DEFAULT_APP
-    return target.resolve()
+        resolved = candidate
+    else:
+        target = Path(app).expanduser() if app is not None else DEFAULT_APP
+        resolved = target.resolve()
+    if telemetry and not has_pitch_telemetry_module(resolved):
+        raise SessionError("telemetry requires a pitch-capable guest module")
+    return resolved
 
 
 def preflight_app(app):
@@ -234,13 +251,15 @@ def sanitized_environment(base=None):
             if not key.startswith(SANITIZED_ENV_PREFIXES)}
 
 
-def build_game_environment(session, frames, pad_socket, preset, base=None):
+def build_game_environment(session, frames, pad_socket, preset, base=None, telemetry=False):
     validate_preset(preset)
     env = sanitized_environment(base)
+    session = Path(session)
     xdg = session / "xdg"
     env.update({
         "RESTREET_CAPTURE_DIR": str(frames),
         "RESTREET_CAPTURE_INTERVAL_MS": str(CAPTURE_INTERVAL_MS),
+        "RESTREET_CAPTURE_ALLOW_PAUSE": "1",
         "RESTREET_CONTROL_MODE": "agent-cpu",
         "RESTREET_CONTROL_SOCKET": str(pad_socket),
         "XDG_DATA_HOME": str(xdg),
@@ -252,6 +271,10 @@ def build_game_environment(session, frames, pad_socket, preset, base=None):
         env["REX_NATIVE_LIBC_HOOKS"] = "1"
     else:
         env.pop("REX_NATIVE_LIBC_HOOKS", None)
+    if telemetry:
+        env["RESTREET_PITCH_FILE"] = os.path.abspath(str(session / PITCH_FILE_NAME))
+    else:
+        env.pop("RESTREET_PITCH_FILE", None)
     return env
 
 
@@ -487,6 +510,252 @@ def process_exit_code(exit_code):
     if exit_code is None:
         return 1
     return 128 - exit_code if exit_code < 0 else exit_code
+
+
+def _capture_file_state(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return "missing"
+    except OSError as exc:
+        raise SessionError("capture state unavailable") from exc
+    return "present" if stat.S_ISREG(info.st_mode) else "invalid"
+
+
+def _remove_capture_file(path):
+    try:
+        Path(path).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise SessionError("capture state unavailable") from exc
+
+
+def read_last_frame_index(frames):
+    path = Path(frames) / "latest-frame.txt"
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise SessionError("capture metadata unavailable") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise SessionError("invalid capture metadata")
+        data = os.read(fd, CAPTURE_METADATA_MAX_BYTES + 1)
+    except OSError as exc:
+        raise SessionError("capture metadata unavailable") from exc
+    finally:
+        os.close(fd)
+    if len(data) > CAPTURE_METADATA_MAX_BYTES:
+        raise SessionError("invalid capture metadata")
+    try:
+        line = data.decode("ascii").split("\n", 1)[0]
+    except UnicodeDecodeError as exc:
+        raise SessionError("invalid capture metadata") from exc
+    match = CAPTURE_FRAME_RE.match(line)
+    if match is None:
+        raise SessionError("invalid capture metadata")
+    return int(match.group(1))
+
+
+def _capture_pause_state(directory):
+    try:
+        state = _read_json(Path(directory) / CAPTURE_PAUSE_STATE)
+    except SessionError as exc:
+        raise SessionError("invalid capture pause state") from exc
+    if state is None:
+        return None
+    frame = state.get("frame")
+    if state.get("paused") is not True or (frame is not None and (
+            isinstance(frame, bool) or not isinstance(frame, int) or frame < 0)):
+        raise SessionError("invalid capture pause state")
+    return state
+
+
+def capture_pause_active(directory, frames):
+    if _capture_pause_state(directory) is not None:
+        return True
+    ack_state = _capture_file_state(Path(frames) / CAPTURE_PAUSE_ACK)
+    if ack_state == "present":
+        return True
+    if ack_state == "invalid":
+        raise SessionError("invalid capture pause ack")
+    return False
+
+
+def _acquire_capture_lock(directory, deadline):
+    path = Path(directory) / CAPTURE_LOCK_NAME
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as exc:
+        raise SessionError("capture lock unavailable") from exc
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                os.close(fd)
+                raise SessionError("capture command busy or timed out")
+            time.sleep(min(CAPTURE_POLL_SECONDS, remaining))
+
+
+def _release_capture_lock(fd):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _capture_deadline(meta, timeout):
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise SessionError("timeout must be positive")
+    timeout = float(timeout)
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise SessionError("timeout must be positive")
+    remaining = require_live_metadata(meta)
+    return monotonic() + min(timeout, remaining)
+
+
+def _capture_locked_metadata(session_id, timeout):
+    directory, meta = read_session_metadata(session_id)
+    frames = directory / "frames"
+    if not frames.is_dir():
+        raise SessionError("session frames unavailable")
+    deadline = _capture_deadline(meta, timeout)
+    lock_fd = _acquire_capture_lock(directory, deadline)
+    try:
+        directory, meta = read_session_metadata(session_id)
+        frames = directory / "frames"
+        if not frames.is_dir():
+            raise SessionError("session frames unavailable")
+        refreshed = _capture_deadline(meta, timeout)
+        return directory, frames, min(deadline, refreshed), lock_fd
+    except Exception:
+        _release_capture_lock(lock_fd)
+        raise
+
+
+def _capture_wait_sleep(deadline):
+    remaining = deadline - monotonic()
+    if remaining > 0:
+        time.sleep(min(CAPTURE_POLL_SECONDS, remaining))
+
+
+def capture_pause(session_id, timeout=5.0):
+    sid = validate_session_id(session_id)
+    directory, frames, deadline, lock_fd = _capture_locked_metadata(sid, timeout)
+    pending = None
+    try:
+        if _capture_pause_state(directory) is not None:
+            raise SessionError("capture is already paused")
+        if _capture_file_state(frames / CAPTURE_PAUSE_REQUEST) != "missing":
+            raise SessionError("stale capture pause request")
+        ack_state = _capture_file_state(frames / CAPTURE_PAUSE_ACK)
+        if ack_state == "invalid":
+            raise SessionError("invalid capture pause ack")
+        if ack_state != "missing":
+            raise SessionError("stale capture pause ack")
+        before = read_last_frame_index(frames)
+        request = frames / CAPTURE_PAUSE_REQUEST
+        temp = frames / f".{CAPTURE_PAUSE_REQUEST}.{os.getpid()}.{secrets.token_hex(3)}.tmp"
+        try:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, b"pause\n")
+            finally:
+                os.close(fd)
+            os.replace(temp, request)
+            pending = request
+        except OSError as exc:
+            raise SessionError("capture pause request unavailable") from exc
+        finally:
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+        ack = frames / CAPTURE_PAUSE_ACK
+        while True:
+            ack_state = _capture_file_state(ack)
+            if ack_state == "invalid":
+                raise SessionError("invalid capture pause ack")
+            if ack_state == "present":
+                break
+            if monotonic() >= deadline:
+                return {"ok": False, "session_id": sid, "paused": False,
+                        "error": "pause ack timeout", "before_frame": before}
+            _capture_wait_sleep(deadline)
+        after = read_last_frame_index(frames)
+        if before is not None and (after is None or after < before):
+            raise SessionError("stale capture pause state")
+        expected = 0 if after is None else after + 1
+        with ack.open("rb") as handle:
+            if handle.read(64) != f"paused next_frame={expected}\n".encode("ascii"):
+                raise SessionError("capture pause acknowledgement mismatches frame")
+        _write_json(directory / CAPTURE_PAUSE_STATE,
+                    {"paused": True, "frame": after, "before_frame": before})
+        pending = None
+        return {"ok": True, "session_id": sid, "paused": True,
+                "before_frame": before, "after_frame": after}
+    finally:
+        try:
+            if pending is not None:
+                _remove_capture_file(pending)
+        finally:
+            _release_capture_lock(lock_fd)
+
+
+def capture_resume(session_id, timeout=5.0):
+    sid = validate_session_id(session_id)
+    directory, frames, deadline, lock_fd = _capture_locked_metadata(sid, timeout)
+    try:
+        state = _capture_pause_state(directory)
+        request = frames / CAPTURE_PAUSE_REQUEST
+        ack = frames / CAPTURE_PAUSE_ACK
+        req_state = _capture_file_state(request)
+        ack_state = _capture_file_state(ack)
+        if state is None:
+            if req_state != "missing" or ack_state != "missing":
+                raise SessionError("stale capture pause state")
+            raise SessionError("capture is not paused")
+        if req_state == "invalid" or ack_state == "invalid":
+            raise SessionError("invalid capture pause state")
+        if ack_state != "present":
+            raise SessionError("stale capture pause state")
+        before = read_last_frame_index(frames)
+        if before != state.get("frame"):
+            raise SessionError("stale capture pause state")
+        if req_state == "present":
+            _remove_capture_file(request)
+        while True:
+            ack_state = _capture_file_state(ack)
+            if ack_state == "missing":
+                break
+            if ack_state == "invalid":
+                raise SessionError("invalid capture pause ack")
+            if monotonic() >= deadline:
+                return {"ok": False, "session_id": sid, "paused": True,
+                        "error": "resume ack drop timeout", "before_frame": before}
+            _capture_wait_sleep(deadline)
+        while True:
+            current = read_last_frame_index(frames)
+            if current is not None and (before is None or current > before):
+                break
+            if monotonic() >= deadline:
+                _remove_capture_file(directory / CAPTURE_PAUSE_STATE)
+                return {"ok": False, "session_id": sid, "paused": False,
+                        "error": "resume new frame timeout", "before_frame": before,
+                        "after_frame": current}
+            _capture_wait_sleep(deadline)
+        _remove_capture_file(directory / CAPTURE_PAUSE_STATE)
+        return {"ok": True, "session_id": sid, "paused": False,
+                "before_frame": before, "after_frame": current}
+    finally:
+        _release_capture_lock(lock_fd)
 
 
 def _stdin_should_monitor():
@@ -776,12 +1045,12 @@ class SessionSupervisor:
         return result
 
 
-def start_session(seconds, app=None, preset="normal", output=None):
+def start_session(seconds, app=None, preset="normal", output=None, telemetry=False):
     seconds = validate_seconds(seconds)
     preset = validate_preset(preset)
     lock_fd = acquire_start_lock()
     try:
-        return _start_session_locked(seconds, app, preset, output)
+        return _start_session_locked(seconds, app, preset, output, telemetry)
     finally:
         release_start_lock(lock_fd)
 
@@ -790,8 +1059,8 @@ def _announce(output, payload):
     print(json.dumps(payload, sort_keys=True), file=output, flush=True)
 
 
-def _start_session_locked(seconds, app, preset, output):
-    app_path = resolve_app(app, preset)
+def _start_session_locked(seconds, app, preset, output, telemetry=False):
+    app_path = resolve_app(app, preset, telemetry=telemetry)
     preflight_app(app_path)
     output = sys.stdout if output is None else output
     session_id, session_path = create_session_directory()
@@ -819,7 +1088,8 @@ def _start_session_locked(seconds, app, preset, output):
 
     try:
         binary, data_root = prepare_bundle(app_path, socket_dir)
-        environment = build_game_environment(session_path, frames, pad_socket, preset)
+        environment = build_game_environment(
+            session_path, frames, pad_socket, preset, telemetry=telemetry)
         arguments = build_game_arguments(binary, data_root, session_path)
         console = (session_path / "console.log").open("wb")
         game = subprocess.Popen(
@@ -841,6 +1111,7 @@ def _start_session_locked(seconds, app, preset, output):
             "pid": os.getpid(), "child_pid": getattr(game, "pid", None),
             "frames": "frames", "action_log": "actions.jsonl",
             "capture_interval_ms": CAPTURE_INTERVAL_MS,
+            "telemetry": bool(telemetry),
             "control_socket": str(control_path),
         })
         initial = supervisor.wait_for_bridge(
@@ -849,7 +1120,8 @@ def _start_session_locked(seconds, app, preset, output):
         if initial is None:
             _announce(output, {
                 "ok": True, "session_id": session_id, "preset": preset,
-                "seconds": seconds, "deadline_unix": deadline_unix})
+                "seconds": seconds, "deadline_unix": deadline_unix,
+                "telemetry": bool(telemetry)})
             announced = True
             result = supervisor.supervise()
         else:
@@ -917,6 +1189,13 @@ def _start_session_locked(seconds, app, preset, output):
             metadata.pop("control_socket", None)
             try:
                 _write_json(session_path / "session.json", metadata)
+            except OSError:
+                pass
+        for cleanup_path in (frames / CAPTURE_PAUSE_REQUEST,
+                             frames / CAPTURE_PAUSE_ACK,
+                             session_path / CAPTURE_PAUSE_STATE):
+            try:
+                cleanup_path.unlink()
             except OSError:
                 pass
         shutil.rmtree(socket_dir, ignore_errors=True)

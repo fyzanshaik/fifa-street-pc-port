@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from restreet_env import pitch
 from restreet_env import session as S
 
 
@@ -39,11 +40,25 @@ def build_parser():
     start.add_argument("--seconds", type=parse_seconds, required=True)
     start.add_argument("--app", type=Path, default=None)
     start.add_argument("--preset", choices=S.PRESETS, default="normal")
+    start.add_argument("--telemetry", action="store_true", default=False,
+                       help="enable guest pitch telemetry in the session directory")
+
+    pitch_read = subparsers.add_parser("pitch", help="read one fresh pitch telemetry sample")
+    pitch_read.add_argument("--session", required=True)
+    pitch_read.add_argument("--after", type=int, default=0)
+    pitch_read.add_argument("--full-precision", action="store_true",
+                            help="preserve raw coordinates instead of rounding to two decimals")
 
     observe = subparsers.add_parser("observe", help="read the latest frame or a newer one")
     observe.add_argument("--session", required=True)
     observe.add_argument("--after", type=int, default=-1)
     observe.add_argument("--timeout", type=float, default=3.0)
+
+    capture = subparsers.add_parser(
+        "capture", help="pause or resume continuous frame capture with a bounded wait")
+    capture.add_argument("--session", required=True)
+    capture.add_argument("mode", choices=("pause", "resume"))
+    capture.add_argument("--timeout", type=float, default=5.0)
 
     act = subparsers.add_parser("act", help="send one bounded virtual-pad action")
     act.add_argument("--session", required=True)
@@ -65,7 +80,30 @@ def build_parser():
 
 
 def command_start(args):
-    return S.start_session(args.seconds, app=args.app, preset=args.preset)
+    return S.start_session(args.seconds, app=args.app, preset=args.preset,
+                           telemetry=args.telemetry)
+
+
+def command_pitch(args):
+    session_id = S.validate_session_id(args.session)
+    directory, meta = S.read_session_metadata(session_id)
+    if meta.get("state") != "running":
+        raise S.SessionError("session is not running")
+    S.require_live_metadata(meta)
+    if meta.get("telemetry") is not True:
+        raise S.SessionError("pitch requires a session started with --telemetry")
+    if isinstance(args.after, bool) or not isinstance(args.after, int) or args.after < 0:
+        raise S.SessionError("after must be an integer >= 0")
+    result = pitch.read(directory / S.PITCH_FILE_NAME, after=args.after)
+    if not isinstance(result, dict):
+        raise S.SessionError("invalid pitch response")
+    if result.get("ok") and not args.full_precision:
+        for key in ("ball", "velocity"):
+            result[key] = [round(v, 2) for v in result[key]]
+        result["players"] = [[slot, team, *(round(v, 2) for v in xyz)]
+                             for slot, team, *xyz in result["players"]]
+    print(json.dumps(result, separators=(",", ":"), allow_nan=False), flush=True)
+    return 0 if result.get("ok") is True else 1
 
 
 def command_observe(args):
@@ -77,6 +115,8 @@ def command_observe(args):
     if meta.get("state") != "running":
         raise S.SessionError("session is not running")
     remaining = S.require_live_metadata(meta)
+    if S.capture_pause_active(directory, frames):
+        raise S.SessionError("capture is paused")
     if isinstance(args.after, bool) or not isinstance(args.after, int) or args.after < -1:
         raise S.SessionError("after must be an integer >= -1")
     timeout = args.timeout
@@ -87,6 +127,16 @@ def command_observe(args):
     result = call_observe(frames, after=args.after, timeout=effective_timeout)
     if not isinstance(result, dict):
         raise S.SessionError("invalid observation response")
+    emit(result)
+    return 0 if result.get("ok") is True else 1
+
+
+def command_capture(args):
+    session_id = S.validate_session_id(args.session)
+    if args.mode == "pause":
+        result = S.capture_pause(session_id, args.timeout)
+    else:
+        result = S.capture_resume(session_id, args.timeout)
     emit(result)
     return 0 if result.get("ok") is True else 1
 
@@ -176,7 +226,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     handlers = {
         "start": command_start,
+        "pitch": command_pitch,
         "observe": command_observe,
+        "capture": command_capture,
         "act": command_act,
         "stop": command_stop,
         "status": command_status,
