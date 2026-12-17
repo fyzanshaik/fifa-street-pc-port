@@ -2,7 +2,7 @@
 
 The native guest owns pitch.bin: a 64-byte header followed by a 1024-slot
 little-endian ring. Reads are bounded preads with before/after stamp checks,
-reject stale samples, and never touch capture images.
+reject stale samples, and never read images.
 """
 
 import errno
@@ -85,13 +85,13 @@ def _read_slot(fd, seq):
 
 def _parse_sample(raw):
     fields = SAMPLE_STRUCT.unpack_from(raw, 0)
-    (tick, half, phase, paused, clock, seconds,
+    (tick, play_ticks, phase, paused, clock, tick_fraction,
      s0, s1, a0, a1, c0, c1, ac0, ac1,
-     handler, touch_team, touch_slot,
+     handler, candidate_team, candidate_slot,
      bx, by, bz, vx, vy, vz, count) = fields
     if count > PLAYER_COUNT:
         raise ValueError("invalid_sample")
-    floats = (seconds, bx, by, bz, vx, vy, vz)
+    floats = (tick_fraction, bx, by, bz, vx, vy, vz)
     if not all(math.isfinite(value) for value in floats):
         raise ValueError("invalid_sample")
     players = []
@@ -103,12 +103,12 @@ def _parse_sample(raw):
             raise ValueError("invalid_sample")
         players.append([slot, team, x, y, z])
     return {
-        "tick": tick, "half": half, "phase": phase, "paused": paused,
-        "clock": clock, "seconds": seconds,
+        "tick": tick, "play_ticks": play_ticks, "phase": phase, "paused": paused,
+        "clock": clock, "tick_fraction": tick_fraction,
         "score": [s0, s1], "attempted": [a0, a1],
         "completed": [c0, c1], "active": [ac0, ac1],
-        "handler": handler, "touch_team": touch_team, "touch_slot": touch_slot,
-        "ball": [bx, by, bz], "velocity": [vx, vy, vz],
+        "handler": handler, "candidate_team": candidate_team, "candidate_slot": candidate_slot,
+        "ball": [bx, by, bz], "vector32": [vx, vy, vz],
         "players": players,
     }
 

@@ -21,20 +21,20 @@ def snap(seq=10, ns=SENT - 100_000_000, **changes):
         "monotonic_ns": ns,
         "rejected": 0,
         "tick": 1000 + seq,
-        "half": 1,
+        "play_ticks": 1,
         "phase": 2,
         "paused": 0,
         "clock": -15,
-        "seconds": 48.0,
+        "tick_fraction": 48.0,
         "score": [0, 0],
         "attempted": [3, 2],
         "completed": [2, 1],
         "active": [0, 0],
         "handler": 9,
-        "touch_team": 0,
-        "touch_slot": 0,
+        "candidate_team": 0,
+        "candidate_slot": 0,
         "ball": [100.0, 100.0, 0.0],
-        "velocity": [0.0, 0.0, 0.0],
+        "vector32": [0.0, 0.0, 0.0],
         "players": [
             [0, 0, 100.0, 100.0, 0.0],
             [1, 0, 200.0, 100.0, 0.0],
@@ -51,22 +51,22 @@ def happy(kickoff=False):
     pre = snap(
         10, SENT - 100_000_000,
         phase=1 if kickoff else 2,
-        touch_team=-1 if kickoff else 0,
-        touch_slot=-1 if kickoff else 0,
+        candidate_team=-1 if kickoff else 0,
+        candidate_slot=-1 if kickoff else 0,
     )
     first = snap(
         11, SENT + 200_000_000, attempted=[4, 2], active=[2, 0],
-        ball=[220.0, 100.0, 0.0], velocity=[400.0, 0.0, 0.0],
+        ball=[220.0, 100.0, 0.0], vector32=[400.0, 0.0, 0.0],
     )
-    touch = snap(
+    candidate = snap(
         12, SENT + 400_000_000, attempted=[4, 2], active=[2, 0],
-        ball=[420.0, 100.0, 0.0], touch_slot=2,
+        ball=[420.0, 100.0, 0.0], candidate_slot=2,
     )
     done = snap(
         13, SENT + 600_000_000, attempted=[4, 2], completed=[3, 1],
-        active=[2, 0], ball=[420.0, 100.0, 0.0], touch_slot=2,
+        active=[2, 0], ball=[420.0, 100.0, 0.0], candidate_slot=2,
     )
-    return [pre, first, touch, done]
+    return [pre, first, candidate, done]
 
 
 class PassEvidenceTests(unittest.TestCase):
@@ -88,17 +88,17 @@ class PassEvidenceTests(unittest.TestCase):
         self.assertEqual(result["attempted_delta"], 1)
         self.assertEqual(result["completed_delta"], 1)
         self.assertEqual(result["ball_move"], 320.0)
-        self.assertEqual(result["touch_delay_ns"], 400_000_000)
+        self.assertEqual(result["candidate_delay_ns"], 400_000_000)
         self.assertEqual(result["completion_delay_ns"], 200_000_000)
 
-    def test_phase_change_unset_touch_and_late_completion(self):
+    def test_phase_change_unset_candidate_and_late_completion(self):
         samples = happy(kickoff=True)
         result = P.evaluate(samples, **PACKETS)
         self.assertTrue(result["ok"])
         self.assertEqual(result["receiver"], 2)
         self.assertEqual(result["completion_delay_ns"], 200_000_000)
 
-    def test_completion_before_touch_is_still_evidence(self):
+    def test_completion_before_candidate_is_still_evidence(self):
         samples = happy()
         samples[1]["completed"] = [3, 1]
         samples[2]["completed"] = [3, 1]
@@ -124,10 +124,10 @@ class PassEvidenceTests(unittest.TestCase):
 
     def test_clock_seconds_and_phase_values_are_ignored(self):
         samples = happy()
-        samples[0].update(clock=10, seconds=10.0, phase=-5)
-        samples[1].update(clock=-100, seconds=1.0, phase=99)
-        samples[2].update(clock=0, seconds=0.0, phase=-1)
-        samples[3].update(clock=50, seconds=-3.5, phase=4)
+        samples[0].update(clock=10, tick_fraction=10.0, phase=-5)
+        samples[1].update(clock=-100, tick_fraction=1.0, phase=99)
+        samples[2].update(clock=0, tick_fraction=0.0, phase=-1)
+        samples[3].update(clock=50, tick_fraction=-3.5, phase=4)
         self.assertTrue(P.evaluate(samples, **PACKETS)["ok"])
 
     def test_tuple_input_and_exact_window_boundary(self):
@@ -162,13 +162,13 @@ class PassEvidenceTests(unittest.TestCase):
             ("time negative", {"monotonic_ns": -1}, "malformed_sample"),
             ("rejected negative", {"rejected": -1}, "malformed_sample"),
             ("tick bool", {"tick": True}, "malformed_sample"),
-            ("half float", {"half": 1.5}, "malformed_sample"),
+            ("play_ticks float", {"play_ticks": 1.5}, "malformed_sample"),
             ("phase float", {"phase": 2.0}, "malformed_sample"),
             ("phase none", {"phase": None}, "malformed_sample"),
             ("clock float", {"clock": 1.0}, "malformed_sample"),
             ("clock bool", {"clock": True}, "malformed_sample"),
-            ("seconds nan", {"seconds": float("nan")}, "malformed_sample"),
-            ("seconds bool", {"seconds": True}, "malformed_sample"),
+            ("tick_fraction nan", {"tick_fraction": float("nan")}, "malformed_sample"),
+            ("tick_fraction bool", {"tick_fraction": True}, "malformed_sample"),
             ("handler float", {"handler": 1.0}, "malformed_sample"),
             ("score short", {"score": [0]}, "malformed_sample"),
             ("score bool", {"score": [0, True]}, "malformed_sample"),
@@ -179,13 +179,13 @@ class PassEvidenceTests(unittest.TestCase):
             ("active short", {"active": [0]}, "malformed_sample"),
             ("active too small", {"active": [-2, 0]}, "malformed_sample"),
             ("active bool", {"active": [True, 0]}, "malformed_sample"),
-            ("touch split", {"touch_team": 0, "touch_slot": -1}, "malformed_sample"),
-            ("touch team", {"touch_team": 2, "touch_slot": 0}, "malformed_sample"),
-            ("touch slot", {"touch_team": 0, "touch_slot": -2}, "malformed_sample"),
-            ("touch float", {"touch_team": 0.0, "touch_slot": 0}, "malformed_sample"),
+            ("candidate split", {"candidate_team": 0, "candidate_slot": -1}, "malformed_sample"),
+            ("candidate team", {"candidate_team": 2, "candidate_slot": 0}, "malformed_sample"),
+            ("candidate slot", {"candidate_team": 0, "candidate_slot": -2}, "malformed_sample"),
+            ("candidate float", {"candidate_team": 0.0, "candidate_slot": 0}, "malformed_sample"),
             ("ball short", {"ball": [0, 0]}, "malformed_sample"),
             ("ball nan", {"ball": [0, float("nan"), 0]}, "malformed_sample"),
-            ("velocity bool", {"velocity": [True, 0, 0]}, "malformed_sample"),
+            ("vector32 bool", {"vector32": [True, 0, 0]}, "malformed_sample"),
             ("players type", {"players": 0}, "malformed_sample"),
             ("player row", {"players": [[0, 0, 1, 2]]}, "malformed_sample"),
             ("player team", {"players": [[0, 2, 1, 2, 3]]}, "malformed_sample"),
@@ -214,7 +214,7 @@ class PassEvidenceTests(unittest.TestCase):
             ("tick reset", lambda s: s[2].update(tick=s[1]["tick"] - 1), "reset_tick"),
             ("attempted reset", lambda s: s[2].update(attempted=[3, 2]), "reset_counters"),
             ("completed reset", lambda s: s[3].update(completed=[1, 1]), "reset_counters"),
-            ("half changed", lambda s: s[2].update(half=2), "half_changed"),
+            ("counter reset", lambda s: s[2].update(play_ticks=0), "play_clock_reset"),
             ("score changed", lambda s: s[2].update(score=[1, 0]), "score_changed"),
             ("paused", lambda s: s[2].update(paused=1), "paused"),
         ]
@@ -242,28 +242,28 @@ class PassEvidenceTests(unittest.TestCase):
         samples[0]["ball"] = [100.0, 100.0, P.NEAR_BALL]
         self.assertTrue(P.evaluate(samples, **PACKETS)["ok"])
         samples = happy(kickoff=True)
-        samples[0]["touch_team"], samples[0]["touch_slot"] = 1, 0
+        samples[0]["candidate_team"], samples[0]["candidate_slot"] = 1, 0
         self.assertTrue(P.evaluate(samples, **PACKETS)["ok"])
 
-    def test_post_send_touch_transition_required(self):
+    def test_post_send_candidate_transition_required(self):
         samples = happy()
         for item in samples:
-            item["touch_team"], item["touch_slot"] = 0, 2
-        self.assert_fail(samples, "no_receiver_touch")
+            item["candidate_team"], item["candidate_slot"] = 0, 2
+        self.assert_fail(samples, "no_receiver_candidate")
 
         samples = happy()
-        samples[0]["touch_team"], samples[0]["touch_slot"] = 0, 2
-        samples[1]["touch_team"], samples[1]["touch_slot"] = 0, 0
+        samples[0]["candidate_team"], samples[0]["candidate_slot"] = 0, 2
+        samples[1]["candidate_team"], samples[1]["candidate_slot"] = 0, 0
         self.assertTrue(P.evaluate(samples, **PACKETS)["ok"])
 
         samples = happy(kickoff=True)
-        samples[1]["touch_team"], samples[1]["touch_slot"] = -1, -1
+        samples[1]["candidate_team"], samples[1]["candidate_slot"] = -1, -1
         self.assertTrue(P.evaluate(samples, **PACKETS)["ok"])
 
         samples = happy()
-        samples[0]["touch_team"], samples[0]["touch_slot"] = 1, 0
-        samples[1]["touch_team"], samples[1]["touch_slot"] = 1, 0
-        self.assert_fail(samples, "no_receiver_touch")
+        samples[0]["candidate_team"], samples[0]["candidate_slot"] = 1, 0
+        samples[1]["candidate_team"], samples[1]["candidate_slot"] = 1, 0
+        self.assert_fail(samples, "no_receiver_candidate")
 
     def test_missing_or_delayed_evidence(self):
         self.assert_fail(happy()[:1], "no_post_sample")
@@ -276,7 +276,7 @@ class PassEvidenceTests(unittest.TestCase):
         self.assert_fail(samples, "no_completion")
         samples = happy()
         for item in samples[1:]:
-            item["ball"], item["velocity"] = [100.0, 100.0, 0.0], [10.0, 0.0, 0.0]
+            item["ball"], item["vector32"] = [100.0, 100.0, 0.0], [10.0, 0.0, 0.0]
         self.assert_fail(samples, "no_ball_move")
         samples = happy()
         for item in samples[1:]:
@@ -285,11 +285,13 @@ class PassEvidenceTests(unittest.TestCase):
         samples = happy()
         for item in samples[1:]:
             item["ball"] = [100.0, 100.0, P.MIN_BALL_MOVE]
+        self.assert_fail(samples, "receiver_too_far")
+        samples[-1]["players"][2][2:] = [100.0, 100.0, 0.0]
         self.assertTrue(P.evaluate(samples, **PACKETS)["ok"])
         samples = happy()
         for item in samples[1:]:
-            item["touch_team"], item["touch_slot"] = 0, 0
-        self.assert_fail(samples, "no_receiver_touch")
+            item["candidate_team"], item["candidate_slot"] = 0, 0
+        self.assert_fail(samples, "no_receiver_candidate")
 
     def test_counter_confounds(self):
         cases = [
@@ -311,25 +313,25 @@ class PassEvidenceTests(unittest.TestCase):
             item["completed"] = [3, 1]
         self.assert_fail([old_pre, pre] + posts, "no_attempt")
 
-    def test_touch_and_active_switch_confounds(self):
+    def test_candidate_and_active_switch_confounds(self):
         samples = happy()
-        samples[2]["touch_team"] = 1
-        self.assert_fail(samples, "opponent_touch")
+        samples[2]["candidate_team"] = 1
+        self.assert_fail(samples, "opponent_candidate")
         samples = happy()
-        samples[2]["touch_slot"] = 7
-        self.assert_fail(samples, "touch_player_missing")
+        samples[2]["candidate_slot"] = 7
+        self.assert_fail(samples, "candidate_player_missing")
         samples = happy()
         for item in samples[1:]:
             item["active"] = [1, 0]
             if item is not samples[1]:
-                item["touch_slot"] = 2
+                item["candidate_slot"] = 2
         self.assert_fail(samples, "no_active_switch")
         samples = happy()
         samples[1]["active"] = [1, 0]
         samples[2]["active"] = [2, 0]
         samples[3]["active"] = [2, 0]
-        samples[2]["touch_slot"] = 2
-        samples[3]["touch_slot"] = 2
+        samples[2]["candidate_slot"] = 2
+        samples[3]["candidate_slot"] = 2
         self.assert_fail(samples, "active_switch_confound")
         samples = happy()
         samples[1]["active"] = [7, 0]

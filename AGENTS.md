@@ -122,6 +122,29 @@ data in ignored session storage. A successful reset does not establish
 determinism. The [default five-a-side route](docs/SINGLE-AGENT-INPUT.md#offline-five-a-side-route)
 remains available.
 
+## Experimental pitch observations
+
+Use the [separate telemetry build](docs/BUILDING-MACOS.md#experimental-pitch-telemetry)
+and the [play guide](docs/AGENT-PLAY.md#read-pitch-coordinates). Run
+`bash scripts/test-restreet.sh "$app"` before launch. This runs the offline
+fixtures and preflight only. Announce a limit, retain the foreground handle,
+and start with `python3 scripts/restreet.py start --seconds 600 --app "$app" --telemetry`.
+Inspect each menu and verify the kickoff visually. Use
+`python3 scripts/restreet.py pitch --session "$id" --after "$last_seq"` to
+request a fresh publication. A stale or missing sample means unknown. Keep
+the ring, raw captures, profiles and diagnostic output local.
+
+The [pitch reader](docs/AGENT-PITCH-STATE.md) exposes privileged information.
+Keep it separate from visual-only comparisons. A changing sequence need not
+indicate advancing gameplay. Capture pause stops frame readback and encoding
+while the simulation continues. Never infer a pass from a controller packet,
+an active-player change or a later screenshot alone. For a visually confirmed single-pad kickoff, use the
+[guarded pass test](docs/AGENT-PLAY.md#verify-a-kickoff-pass). Require a new
+teammate candidate, active selection, ball travel, receiver proximity and
+both team pass counter deltas in a continuous window. A candidate can
+change before the ball arrives. Resume
+capture and inspect the current state before issuing another command.
+
 ## Preserve the validated configuration
 
 - Pinned SDK: `c94f5ebdcb3c9d1a460ca48e04f9758448f8d518`.

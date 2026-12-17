@@ -40,6 +40,7 @@ def build_parser():
     start.add_argument("--seconds", type=parse_seconds, required=True)
     start.add_argument("--app", type=Path, default=None)
     start.add_argument("--preset", choices=S.PRESETS, default="normal")
+    start.add_argument("--perf-diag", action="store_true", help="collect runtime and presentation timing")
     start.add_argument("--telemetry", action="store_true", default=False,
                        help="enable guest pitch telemetry in the session directory")
 
@@ -81,7 +82,7 @@ def build_parser():
 
 def command_start(args):
     return S.start_session(args.seconds, app=args.app, preset=args.preset,
-                           telemetry=args.telemetry)
+                           telemetry=args.telemetry, perf_diag=args.perf_diag)
 
 
 def command_pitch(args):
@@ -98,7 +99,7 @@ def command_pitch(args):
     if not isinstance(result, dict):
         raise S.SessionError("invalid pitch response")
     if result.get("ok") and not args.full_precision:
-        for key in ("ball", "velocity"):
+        for key in ("ball", "vector32"):
             result[key] = [round(v, 2) for v in result[key]]
         result["players"] = [[slot, team, *(round(v, 2) for v in xyz)]
                              for slot, team, *xyz in result["players"]]

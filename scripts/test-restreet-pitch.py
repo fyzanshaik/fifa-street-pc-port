@@ -19,18 +19,18 @@ from restreet_env import pitch as P
 
 SUCCESS_KEYS = {
     "ok", "seq", "monotonic_ns", "age_ms", "rejected",
-    "tick", "half", "phase", "paused", "clock", "seconds",
+    "tick", "play_ticks", "phase", "paused", "clock", "tick_fraction",
     "score", "attempted", "completed", "active",
-    "handler", "touch_team", "touch_slot",
-    "ball", "velocity", "players",
+    "handler", "candidate_team", "candidate_slot",
+    "ball", "vector32", "players",
 }
 
 
-def sample_raw(seq=1, *, tick=None, half=1, phase=2, paused=0, clock=48,
-               seconds=12.5, score=(1, 2), attempted=(3, 4),
+def sample_raw(seq=1, *, tick=None, play_ticks=1, phase=2, paused=0, clock=48,
+               tick_fraction=12.5, score=(1, 2), attempted=(3, 4),
                completed=(5, 6), active=(7, 8), handler=9,
-               touch_team=1, touch_slot=2, ball=(1.0, 2.0, 3.0),
-               velocity=(4.0, 5.0, 6.0), players=None, count=None):
+               candidate_team=1, candidate_slot=2, ball=(1.0, 2.0, 3.0),
+               vector32=(4.0, 5.0, 6.0), players=None, count=None):
     if tick is None:
         tick = seq
     if players is None:
@@ -38,11 +38,11 @@ def sample_raw(seq=1, *, tick=None, half=1, phase=2, paused=0, clock=48,
     if count is None:
         count = len(players)
     raw = P.SAMPLE_STRUCT.pack(
-        tick, half, phase, paused, clock, float(seconds),
+        tick, play_ticks, phase, paused, clock, float(tick_fraction),
         score[0], score[1], attempted[0], attempted[1],
         completed[0], completed[1], active[0], active[1],
-        handler, touch_team, touch_slot,
-        *[float(v) for v in ball], *[float(v) for v in velocity], count)
+        handler, candidate_team, candidate_slot,
+        *[float(v) for v in ball], *[float(v) for v in vector32], count)
     for player in players:
         raw += P.PLAYER_STRUCT.pack(
             player[0], player[1], float(player[2]), float(player[3]),
@@ -86,10 +86,10 @@ class PitchReadTests(unittest.TestCase):
         path = self.new_file()
         for i in range(3):
             raw = sample_raw(
-                1023 + i, half=1, phase=2 + int(i > 0), clock=120 - i,
+                1023 + i, play_ticks=1, phase=2 + int(i > 0), clock=120 - i,
                 attempted=(int(i >= 1), 0), completed=(int(i == 2), 0),
                 active=(4 if i == 0 else 2, -1), handler=-1,
-                ball=(i * 5, 0, 0.4), touch_team=0, touch_slot=4 if i < 2 else 2,
+                ball=(i * 5, 0, 0.4), candidate_team=0, candidate_slot=4 if i < 2 else 2,
                 players=[(4, 0, 0, 0, 0), (2, 0, 10, 0, 0)])
             put_slot(path, 1023 + i, 1_000_000_000 + i * 100_000_000, raw)
         put_header(path, 1025)
@@ -127,7 +127,7 @@ class PitchReadTests(unittest.TestCase):
         self.assertEqual(result["completed"], [5, 6])
         self.assertEqual(result["active"], [7, 8])
         self.assertEqual(result["ball"], [1.0, 2.0, 3.0])
-        self.assertEqual(result["velocity"], [4.0, 5.0, 6.0])
+        self.assertEqual(result["vector32"], [4.0, 5.0, 6.0])
         self.assertEqual(result["players"], [[4, 1, 1.25, -2.5, 0.75]])
         json.dumps(result, allow_nan=False)
 
@@ -262,7 +262,7 @@ class PitchReadTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"], "invalid_sample")
         self.assertEqual(result["rejected"], 1)
-        for keyword in ({"seconds": float("nan")},
+        for keyword in ({"tick_fraction": float("nan")},
                         {"ball": (1.0, float("inf"), 0.0)},
                         {"players": [(0, 0, float("nan"), 0.0, 0.0)]}):
             put_slot(path, 1, mono, sample_raw(1, **keyword))

@@ -14,16 +14,13 @@ game data. Run the [smoke prerequisites](../AGENTS.md#repeatable-agent-smoke-che
 Close normal play first. Obtain permission for unattended play. Announce the
 limit, use offline modes and stop on unknown prompts, agreements or sign-ins.
 
-Run these from the repository root with Python 3.9+ and Xcode tools. They
-exercise synthetic fixtures and test doubles without launching the game.
+With Python 3.9+, the pinned SDK and Xcode tools, run the offline suite from
+the repository root. It covers synthetic fixtures, controller and supervisor
+tests, the screen reader and the bundle preflight. It never starts the game.
+Omit the path for the normal bundle.
 
 ```sh
-python3 scripts/test-restreet-pad.py
-python3 scripts/test-restreet-observation.py
-python3 scripts/test-restreet-session.py
-python3 scripts/test-restreet-metrics.py
-python3 scripts/test-restreet-scoreboard.py
-bash scripts/test-restreet-screen.sh
+bash scripts/test-restreet.sh "build/macos/out/FIFA Street.app"
 ```
 
 ## Launch and observe
@@ -104,6 +101,78 @@ are rejected. Every request supplies a complete state. Omitted axes are zero.
    then confirm only the explicit restart in this disposable session. Verify
    0–0, first half and 2:00 again. A brand new session gives a fresh profile.
 
+## Read pitch coordinates
+
+Use an [experimental bundle](BUILDING-MACOS.md#experimental-pitch-telemetry).
+Run the offline suite above with that bundle's path. After announcing the
+time limit, start a single disposable session.
+
+```sh
+python3 scripts/restreet.py start --seconds 600 --telemetry \
+  --app "build/macos/pitch/out/FIFA Street.app"
+```
+
+Navigate visually as above. During the match, use the new session ID and
+replace `last_seq` with the last successful sequence number.
+
+```sh
+python3 scripts/restreet.py pitch --session "$id"
+python3 scripts/restreet.py pitch --session "$id" --after "$last_seq"
+```
+
+The response includes `seq`, `age_ms`, `rejected`, `ball`, `candidate_slot`,
+`players` and per-team `active`, `score`, `attempted` and `completed` arrays.
+Each player row is `[slot,team,x,y,z]`. Slot numbers are game identifiers.
+Positions in feet round to two decimals unless you pass
+`--full-precision`. A missing sample at startup, a stale sample or an
+unchanged sequence with `--after` returns a failure immediately. Never
+reuse the last known position on failure. The data can include off-camera
+players. See [scope and limits](AGENT-PITCH-STATE.md) before comparing agents.
+
+## Verify a kickoff pass
+
+Use a single-pad telemetry session. Follow the [five-a-side route](SINGLE-AGENT-INPUT.md#offline-five-a-side-route).
+On Adidas Z5, confirm Chicago in red on the left against Chivas USA, with
+the red player waiting over the ball at centre. The CPU can take the first
+kickoff. In that case wait for a Chicago restart and check the screen again.
+For this first-half setup only, issue one request.
+
+```sh
+python3 scripts/restreet-pass.py --session "$id" --confirmed-kickoff \
+  --team 0 --lx -0.95 --ly 0.2 --hold-ms 220
+```
+
+Do not send another action while it runs. The probe suspends image capture,
+checks two fresh stable kickoff samples, sends one A pulse and examines the
+continuous history. Require top-level `ok`, driver reads for press and release,
+a new nearby selected teammate after ball travel, both pass counters up one
+and a successful resume. A predicted receiver alone proves no contact.
+Observe a new image after the result. If the probe fails, inspect the reason
+and the current screen before deciding whether another attempt is appropriate.
+
+For timing analysis add `--perf-diag` to `start`. It enables runtime diagnostics,
+guest frame CSV and host timing logs inside the private session. See
+[match diagnostics](MATCH-STUTTER.md) for the sampler and measurement limits.
+
+## Pause image capture
+
+The rebuilt host can suspend guest readback, encoding and frame writes in a
+supervised session. The match and controller keep running. Confirm the live
+screen before pausing. Use a single operator and never navigate menus blind.
+
+```sh
+python3 scripts/restreet.py capture --session "$id" pause
+python3 scripts/restreet.py capture --session "$id" resume
+```
+
+Pause waits for the worker to acknowledge a safe point between frames.
+`after_frame` is the last published index there. An older host times out
+without confirming suspension. While paused, `observe` refuses to serve the
+old image. Resume checks that the frame index held still, waits for the worker
+to drop its acknowledgement and requires a newer index. Run `observe` to
+validate that frame before acting on it. If resume fails, check status and
+stop the session when capture state is uncertain.
+
 ## Optional local tools
 
 After a successful observation, the Swift fixture above leaves a Vision
@@ -127,7 +196,7 @@ build/macos/restreet-screen/restreet-screen "$dir/frames/observation.png" | \
   python3 scripts/restreet_env/scoreboard.py
 ```
 
-For the proposed image-free interface and timing evidence see
+For the telemetry interface and timing evidence see
 [Playing from coordinates](AGENT-PITCH-STATE.md).
 
 Use the **child_pid** from live status with the [metrics sampler](AGENT-PERFORMANCE.md).

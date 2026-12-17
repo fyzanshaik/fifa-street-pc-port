@@ -1045,12 +1045,12 @@ class SessionSupervisor:
         return result
 
 
-def start_session(seconds, app=None, preset="normal", output=None, telemetry=False):
+def start_session(seconds, app=None, preset="normal", output=None, telemetry=False, perf_diag=False):
     seconds = validate_seconds(seconds)
     preset = validate_preset(preset)
     lock_fd = acquire_start_lock()
     try:
-        return _start_session_locked(seconds, app, preset, output, telemetry)
+        return _start_session_locked(seconds, app, preset, output, telemetry, perf_diag)
     finally:
         release_start_lock(lock_fd)
 
@@ -1059,7 +1059,7 @@ def _announce(output, payload):
     print(json.dumps(payload, sort_keys=True), file=output, flush=True)
 
 
-def _start_session_locked(seconds, app, preset, output, telemetry=False):
+def _start_session_locked(seconds, app, preset, output, telemetry=False, perf_diag=False):
     app_path = resolve_app(app, preset, telemetry=telemetry)
     preflight_app(app_path)
     output = sys.stdout if output is None else output
@@ -1091,6 +1091,10 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False):
         environment = build_game_environment(
             session_path, frames, pad_socket, preset, telemetry=telemetry)
         arguments = build_game_arguments(binary, data_root, session_path)
+        if perf_diag:
+            environment["RESTREET_PERF_DIAG"] = str(session_path / "runtime.jsonl")
+            arguments.extend(["--vulkan_log_present_timing=true",
+                              f"--perf_log_csv={session_path / 'guest-perf.csv'}"])
         console = (session_path / "console.log").open("wb")
         game = subprocess.Popen(
             arguments, cwd=str(binary.parent), env=environment,
@@ -1111,7 +1115,7 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False):
             "pid": os.getpid(), "child_pid": getattr(game, "pid", None),
             "frames": "frames", "action_log": "actions.jsonl",
             "capture_interval_ms": CAPTURE_INTERVAL_MS,
-            "telemetry": bool(telemetry),
+            "telemetry": bool(telemetry), "perf_diag": bool(perf_diag),
             "control_socket": str(control_path),
         })
         initial = supervisor.wait_for_bridge(

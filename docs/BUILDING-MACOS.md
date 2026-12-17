@@ -347,6 +347,26 @@ bash scripts/test-macos-vulkan-texture-fetch.sh
 An owner-driven check of affected menu/UI rendering is still required before
 claiming a visible in-game improvement. This backport carries no FPS claim.
 
+## Experimental pitch telemetry
+
+The optional reader targets the supported Apple Silicon game build. It depends
+on the snapshot layout of the exact original modules. The builder rejects an
+alternate input manifest for this option. Keep this experiment in a separate
+build root and reuse the verified SDK.
+
+```sh
+FIFA_BUILD_ROOT="$PWD/build/macos/pitch" RESTREET_BUILD_PITCH=ON \
+  ./scripts/build-macos.sh --skip-sdk --gamedata "/absolute/path/to/GameData" --jobs 2
+app="build/macos/pitch/out/FIFA Street.app"
+python3 scripts/run-macos-agent-check.py --app "$app"
+```
+
+The final command checks the bundle and original hashes without starting the
+game. The default build excludes the reader. In the experimental build,
+follow the [play guide](AGENT-PLAY.md) to request telemetry at launch. A
+module marker check only establishes that the code was linked. Verify fresh
+samples in the match before using any field.
+
 ## Experimental memory routines
 
 The normal Mac build excludes the native memory hooks. To build a separate

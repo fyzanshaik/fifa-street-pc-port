@@ -231,7 +231,14 @@ Leave this command running and use the returned session ID from another shell.
 python3 scripts/restreet.py start --seconds 600
 ```
 
-Use `observe`, `act`, `status` and `stop` as described in the guide. The
+Use `observe`, `act`, `status` and `stop` as described in the guide.
+The [optional pitch reader](docs/AGENT-PLAY.md#read-pitch-coordinates)
+exposes player and ball positions as JSON. It needs a separate build and
+an explicit `--telemetry` session. It can expose off-camera players.
+Keep results separate from agents that use the screen alone.
+A [kickoff test](docs/AGENT-PLAY.md#verify-a-kickoff-pass) verifies a completed
+pass while image capture is suspended. [Match diagnostics](docs/MATCH-STUTTER.md)
+separate audio starvation, presentation gaps and simulation timing. The
 [environment proposal](docs/AGENT-ENVIRONMENT-DESIGN.md) describes future
 human/AI and AI/AI comparisons. Exact replay and model benchmarks remain open.
 

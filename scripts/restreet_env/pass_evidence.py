@@ -1,4 +1,4 @@
-"""Conservative synthetic evidence check for one pass action; pure Python 3.9."""
+"""Check one pass against continuous game publications and driver evidence."""
 import math
 
 MAX_WINDOW_NS = 5_000_000_000
@@ -6,9 +6,9 @@ MAX_PRE_NS = 1_000_000_000
 NEAR_BALL, MIN_BALL_MOVE = 6.0, 3.0
 MALFORMED = (None, "malformed_sample")
 _REQUIRED = (
-    "ok", "seq", "monotonic_ns", "rejected", "tick", "half", "phase", "paused",
-    "clock", "seconds", "score", "attempted", "completed", "active", "handler",
-    "touch_team", "touch_slot", "ball", "velocity", "players",
+    "ok", "seq", "monotonic_ns", "rejected", "tick", "play_ticks", "phase", "paused",
+    "clock", "tick_fraction", "score", "attempted", "completed", "active", "handler",
+    "candidate_team", "candidate_slot", "ball", "vector32", "players",
 )
 
 
@@ -39,16 +39,16 @@ def _parse_sample(raw):
     if not (
         _int(raw["seq"], 0) and _int(raw["monotonic_ns"], 0)
         and _int(raw["rejected"], 0) and _int(raw["tick"], 0)
-        and _int(raw["half"]) and _int(raw["phase"]) and _int(raw["clock"])
-        and _num(raw["seconds"]) and _int(raw["handler"])
+        and _int(raw["play_ticks"]) and _int(raw["phase"]) and _int(raw["clock"])
+        and _num(raw["tick_fraction"]) and _int(raw["handler"])
         and _ints(raw["score"], 0) and _ints(raw["attempted"], 0)
         and _ints(raw["completed"], 0) and _ints(raw["active"], -1)
-        and _nums(raw["ball"]) and _nums(raw["velocity"])
+        and _nums(raw["ball"]) and _nums(raw["vector32"])
     ): return MALFORMED
-    team_touch, slot_touch = raw["touch_team"], raw["touch_slot"]
-    if not (_int(team_touch) and _int(slot_touch)): return MALFORMED
-    if team_touch == -1 and slot_touch == -1: touch = None
-    elif team_touch in (0, 1) and slot_touch >= 0: touch = (team_touch, slot_touch)
+    team_candidate, slot_candidate = raw["candidate_team"], raw["candidate_slot"]
+    if not (_int(team_candidate) and _int(slot_candidate)): return MALFORMED
+    if team_candidate == -1 and slot_candidate == -1: candidate = None
+    elif team_candidate in (0, 1) and slot_candidate >= 0: candidate = (team_candidate, slot_candidate)
     else: return MALFORMED
     if not isinstance(raw["players"], (list, tuple)): return MALFORMED
     players = {}
@@ -61,7 +61,7 @@ def _parse_sample(raw):
         players[(team, slot)] = (float(x), float(y), float(z))
     return {
         "seq": raw["seq"], "monotonic_ns": raw["monotonic_ns"], "tick": raw["tick"],
-        "rejected": raw["rejected"], "half": raw["half"], "touch": touch,
+        "rejected": raw["rejected"], "play_ticks": raw["play_ticks"], "candidate": candidate,
         "score": list(raw["score"]), "attempted": list(raw["attempted"]),
         "completed": list(raw["completed"]), "active": list(raw["active"]),
         "ball": tuple(float(v) for v in raw["ball"]), "players": players,
@@ -75,7 +75,8 @@ def _continuity(prev, cur):
     if cur["tick"] < prev["tick"]: return "reset_tick"
     if any(cur[k][i] < prev[k][i] for k in ("attempted", "completed") for i in (0, 1)):
         return "reset_counters"
-    if cur["half"] != prev["half"]: return "half_changed"
+    # The active clock resets at period boundaries.
+    if cur["play_ticks"] < prev["play_ticks"]: return "play_clock_reset"
     if cur["score"] != prev["score"]: return "score_changed"
     return None
 
@@ -99,7 +100,7 @@ def evaluate(samples, *, team, sent_ns, press_packet, release_packet):
     out = {
         "ok": False, "reason": "invalid", "samples": 0, "actor": None, "receiver": None,
         "pre_delay_ns": None, "elapsed_ns": None, "attempted_delta": None,
-        "completed_delta": None, "ball_move": None, "touch_delay_ns": None,
+        "completed_delta": None, "ball_move": None, "candidate_delay_ns": None,
         "completion_delay_ns": None,
     }
     if not _int(team) or team not in (0, 1): return _done(out, "bad_team")
@@ -111,14 +112,14 @@ def evaluate(samples, *, team, sent_ns, press_packet, release_packet):
     prev = anchor = actor = None
     post_seen = anchor_checked = False
     max_move, switched_to, completed_ns = 0.0, None, None
-    touch_ns, attempted_delta, completed_delta = {}, 0, 0
+    candidate_ns, attempted_delta, completed_delta = {}, 0, 0
     receiver = None
 
     for consumed, raw in enumerate(samples, 1):
         out["samples"] = consumed
         cur, error = _parse_sample(raw)
         if error: return _done(out, error)
-        prior_touch = prev["touch"] if prev is not None else cur["touch"]
+        prior_candidate = prev["candidate"] if prev is not None else cur["candidate"]
         if prev is not None:
             error = _continuity(prev, cur)
             if error: return _done(out, error)
@@ -153,26 +154,26 @@ def evaluate(samples, *, team, sent_ns, press_packet, release_packet):
         max_move = max(max_move, math.dist(anchor["ball"], cur["ball"]))
         out["ball_move"] = round(max_move, 3)
 
-        touch = cur["touch"]
-        if touch != prior_touch:
-            if touch is None:
+        candidate = cur["candidate"]
+        if candidate != prior_candidate:
+            if candidate is None:
                 receiver = None
             else:
-                touch_team, touch_slot = touch
-                if touch_team != team: return _done(out, "opponent_touch")
-                if touch_slot == actor:
+                candidate_team, candidate_slot = candidate
+                if candidate_team != team: return _done(out, "opponent_candidate")
+                if candidate_slot == actor:
                     receiver = None
                 else:
-                    if (team, touch_slot) not in cur["players"]:
-                        return _done(out, "touch_player_missing")
-                    if prior_touch in (None, (team, actor)):
-                        receiver = touch_slot
-                        touch_ns.setdefault(receiver, cur["monotonic_ns"])
+                    if (team, candidate_slot) not in cur["players"]:
+                        return _done(out, "candidate_player_missing")
+                    if prior_candidate in (None, (team, actor)):
+                        receiver = candidate_slot
+                        candidate_ns.setdefault(receiver, cur["monotonic_ns"])
                         out["receiver"] = receiver
-                        out["touch_delay_ns"] = touch_ns[receiver] - sent_ns
+                        out["candidate_delay_ns"] = candidate_ns[receiver] - sent_ns
                     else:
                         receiver = None
-        elif touch is None or touch != (team, receiver):
+        elif candidate is None or candidate != (team, receiver):
             receiver = None
 
         active_slot = cur["active"][team]
@@ -183,15 +184,18 @@ def evaluate(samples, *, team, sent_ns, press_packet, release_packet):
                 if switched_to is None: switched_to = active_slot
                 elif switched_to != active_slot: return _done(out, "active_switch_confound")
         if receiver is not None and completed_ns is not None:
-            out["completion_delay_ns"] = completed_ns - touch_ns[receiver]
+            out["completion_delay_ns"] = completed_ns - candidate_ns[receiver]
         if (attempted_delta == 1 and completed_delta == 1 and max_move >= MIN_BALL_MOVE
                 and receiver is not None and active_slot == receiver and switched_to == receiver):
-            return _done(out, "ok", True)
+            distance = math.dist(cur["ball"], cur["players"][(team, receiver)])
+            out["receiver_distance"] = round(distance, 3)
+            if distance <= NEAR_BALL:
+                return _done(out, "ok", True)
 
     if anchor is None: return _done(out, "no_pre_sample")
     if not post_seen: return _done(out, "no_post_sample")
     if attempted_delta != 1: return _done(out, "no_attempt")
     if completed_delta != 1: return _done(out, "no_completion")
     if max_move < MIN_BALL_MOVE: return _done(out, "no_ball_move")
-    if out["receiver"] is None: return _done(out, "no_receiver_touch")
-    return _done(out, "no_active_switch")
+    if out["receiver"] is None: return _done(out, "no_receiver_candidate")
+    return _done(out, "receiver_too_far" if "receiver_distance" in out else "no_active_switch")

@@ -1343,6 +1343,84 @@ The [state and timing study](../docs/AGENT-PITCH-STATE.md) records long gaps
 between decisions and the next research gate. Validate a coherent player and
 ball snapshot through one pass before attempting a local tactical controller.
 
+### 17 December 2026 — excluding image capture from a pass measurement
+
+Press and release packets establish that the virtual driver read the command.
+To test the resulting play independently, DeepSeek added cooperative suspension
+to continuous guest capture and the session CLI. The worker acknowledges a
+request between attempts and drops the acknowledgement before the next
+readback. The supervisor refuses image observations during suspension.
+
+On the first isolated 90-second host check, frame 12 held the same metadata
+and image inodes, sizes and modification times through the pause. Observation
+was refused. Resume produced frame 13. Stopping during a second pause exited
+with status 0 after 12.691 seconds without a forced kill, but left the two
+sentinels on disk. DeepSeek added explicit supervisor cleanup. A second
+isolated check held frame 14, resumed at 15 and stopped while paused with
+status 0 in 17.130 seconds. No sentinels, pause state or telemetry file
+remained. Each new session uses a separate directory.
+
+The host also passed `scripts/run-macos-agent-check.py --app "$app" --live`
+with the original guest module. One early capture failed before nine fresh
+nonblank observations yielded two distinct checksums. Slot 1 was rejected,
+driver packets advanced 1 → 2 → 3, frame 19 followed release and the process
+exited with status 0 after 23.153 seconds.
+
+The template host was rebuilt in the existing arm64 release tree and staged
+on fresh inodes in an ignored candidate bundle. The installed app and normal
+output bundle were left alone. The capture fixture passed at `-O2` with
+AddressSanitizer and UndefinedBehaviorSanitizer. The default host configuration,
+runtime configuration, native memory, startup ordering, guest memory barrier
+and supported-input checks also passed.
+
+### 17 December 2026 — live telemetry calibration
+
+The first five-a-side match rejected 2,794 consecutive snapshots. The
+decoder checked storage reserved for eight balls, but the game populated
+one. Reading the used vector range fixed that rejection. The second run
+included temporary local layout diagnostics. Both stopped cleanly, after
+140.755 and 205.320 seconds respectively.
+
+Chicago Fire kicked off against Chivas USA on Adidas Z5. With capture held
+at frame 291, a single A pulse (220 ms, left stick −0.95, 0.2) produced
+packets 28 and 29. The recorded window spans 97 publications from 3195 to
+3291 without a rejection. Chicago's attempted counter increased at 3208.
+Control moved from slot 4 to slot 3. At 3230 the completion counter increased
+and the ball was 2.30 feet from slot 3, 21.48 feet from its starting point.
+Capture resumed at 292. The initial evaluator reported a half change because
+a presumed half index advanced by two each update. Replaying the original
+samples with a counter regression check confirmed the pass 1.178 seconds
+after sending. The reported receiver changed while the ball was still in
+flight. That field alone cannot time physical contact.
+
+During the same run the owner reported audio buffering and frame drops.
+Among 1,716 consecutive unpaused phase-12 publication intervals, the median
+was 33.03 ms, p95 43.76 ms and maximum 108.74 ms. Sixteen exceeded 50 ms.
+These are intervals between game publications. They cannot measure display
+FPS or establish the cause of an audio gap.
+
+### 17 December 2026 — clean pass and measured audio dropout
+
+The telemetry guest was relinked without calibration prints and staged in
+a fresh copy of the candidate bundle. The normal preset and the new
+`--perf-diag` option ran with a disposable cache on battery. The combined
+offline suite passed before launch. The candidate exited 0 after 305.175 s.
+
+Chivas took kickoff and scored. At Chicago's restart the
+[guarded pass](../docs/AGENT-PLAY.md#verify-a-kickoff-pass) held image capture
+at frame 431. It verified one action, 99 consecutive samples, packets 28
+and 29, slot 4 to 3, attempted at sequence 4281 and completed at 4304.
+After 1.208 s, the ball had moved 21.32 feet and slot 3 was 2.28 feet away.
+The next image was 432. Both freeze flags now block the test. Fixtures
+cover a single used ball slot and refusal outside single-pad telemetry.
+See the [sanitized summary](evidence/20261217-pitch.json).
+
+A separate capture-off interval contained two adjacent 130 ms publication
+gaps, 24 new inserted silence blocks across two audio windows and a 248 ms
+host presentation gap. This reproduces the timing problem even with image
+capture suspended. See [diagnostics and limits](../docs/MATCH-STUTTER.md).
+No change to synchronization, audio buffering or normal play was made.
+
 ## Next work
 
 - Use the installed app for a manual match, then validate save/reload, longer

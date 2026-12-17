@@ -1,10 +1,43 @@
 # Playing from coordinates
 
-Research and design, 17 December 2026. The [live CLI](AGENT-PLAY.md) can
-drive one pad and read the game's own frames. **World positions and tactical
-commands below are proposals.** No validated ball, player, possession or
-simulation-tick interface was found in the host or module configurations.
-The scoreboard reader still needs a locally captured image.
+The [live CLI](AGENT-PLAY.md) can drive one pad and read the game's own frames.
+The optional [telemetry build](BUILDING-MACOS.md#experimental-pitch-telemetry)
+also reads numerical state from the simulation. It is a privileged observation
+track. A player outside the camera view can appear in the list. Keep results
+separate from matches driven by visible information alone.
+
+## What the reader does
+
+The game prepares a complete snapshot before publishing it to presentation.
+The experimental guest hook reads the snapshot at that boundary, before
+calling the original publisher. It copies selected numeric fields into a
+private 786,496-byte file in the disposable session. There is no copy of a
+whole guest memory region or of player names. After initialization the writer
+uses a mapped ring and leaves JSON serialization to the reader.
+
+The ring holds 1,024 records. The reader checks the sequence stamp before
+and after copying a slot. A live read rejects samples older than 300 ms.
+The sequence measures successful publications. It can keep advancing through
+a stoppage, and it cannot establish simulation speed. The rejection count
+is cumulative. Historical reads require every requested slot to be present.
+Keep the file local. Never reuse stale coordinates to authorize input.
+
+The live reader returns raw positions in feet. On Adidas Z5, X and Z span the
+pitch and Y is height. The first-half camera showed positive X to the left.
+Verify orientation before acting. Estimate motion from successive positions
+and timestamps. The uncalibrated `vector32` can mirror the ball position.
+
+| Field | Meaning and limits |
+|---|---|
+| `active[team]` | Selected slot for a mapped controller, or −1. Team order can differ from pad order. |
+| `candidate_team`, `candidate_slot` | Highest-ranked current interception or ownership candidate. This prediction can change mid-flight. |
+| `tick`, `play_ticks` | Simulation and active-period counters. The latter resets between periods. |
+| `tick_fraction`, `clock` | Fractional tick remainder and a scaled display clock. Use `monotonic_ns` for elapsed time. |
+| `phase`, `paused` | Observed 2 at kickoff and 12 in play. Either freeze flag sets `paused`. |
+
+The [kickoff test](AGENT-PLAY.md#verify-a-kickoff-pass) verified a completed
+pass without reading images during the action. See the [live evidence](../LOG/evidence/20261217-pitch.json).
+Normalized coordinates and tactical commands below remain design work.
 
 ## Where time goes
 
@@ -114,39 +147,10 @@ A model might request the following synthetic play in one call.
    controllers. Score each track separately, including the local controller
    alone as a baseline.
 
-## Getting real positions without pixels
+## Remaining checks
 
-1. **Locate the simulation update.** The [manifest](../Installer/recomp-template/fifastreet_manifest.toml)
-   names three modules. The names alone cannot establish which owns on-pitch
-   simulation. The [startup hook](../Installer/recomp-template/src/guest_start_events.cpp)
-   shows guest access and byte order. The overrides specify function bounds.
-   A local search for position/possession labels yielded no reliable field map.
-   Trace the update that feeds the player marker, team roster and ball
-   transforms on the [supported revision](../scripts/supported-macos-inputs.json).
-   A renderer transform can be interpolated or camera-relative. Validate
-   simulation ownership independently.
-2. **Validate one field at a time.** In isolated practice, test idle, known
-   stick directions, a player switch, pass, loose ball, keeper possession,
-   shot, goal, pause, side swap and restart. Verify that a camera pan alone
-   leaves stationary world coordinates fixed. Confirm team and active IDs
-   across substitutions. Require correct units, bounds, timestamps, pointer
-   lifetimes and invalidation at loading and reset. Compare with annotated
-   frames during development. Never publish raw memory or guessed offsets.
-3. **Export coherent snapshots.** On a verified post-update boundary copy a
-   bounded record on the owning thread. Publish through a small ring with
-   sequence and episode numbers. Drop obsolete snapshots and count drops.
-   No OCR, JSON formatting, model calls, file waits or socket waits on that
-   thread. A separate worker serves a local read-only latest-state endpoint.
-   Disable capture entirely for the telemetry-only measurement.
-4. **Measure before changing defaults.** Track state age and command-to-driver
-   and command-to-visible-effect times at p50/p95, missing observations,
-   turnovers during plans, intended receiver success and CPU/RSS overhead.
-   Compare normal play, capture only, telemetry only and both. Internal
-   coordinates can expose off-camera opponents. Label that privileged track
-   separately from visible-only observations. Use the same controller and
-   information budget for all models within a track.
-
-The first milestone is observing the active player and ball through a
-confirmed pass with capture disabled during the measured interval. Fixed-step
-play is separate work requiring a safe simulation barrier. Pausing the
-window, sleeping between commands or counting new PPM files cannot supply it.
+Calibrate loose balls, keepers, shots, side swaps, restarts, camera changes
+and player substitutions before generalizing beyond this venue and mode.
+Measure sample age, response time and missed decisions separately from
+simulation speed. Compare capture alone, telemetry alone and both before
+changing defaults. A fixed-step environment still needs a simulation barrier.

@@ -80,6 +80,7 @@ Options:
 
 Environment: FIFA_GAMEDATA, FIFA_JOBS, FIFA_ARCH, MACOSX_DEPLOYMENT_TARGET,
              FIFA_BUILD_ROOT (workspace/output/logs root; default build/macos)
+             RESTREET_BUILD_PITCH (ON to compile experimental pitch telemetry, default OFF)
              FIFA_INSTALLER_MANIFEST (optional precompiled.json from a release
              installer; cross-checked against the supported revision)
              FIFA_SUPPORTED_INPUTS (advanced/test only: override the supported
@@ -182,6 +183,12 @@ done
 # installer manifest (FIFA_INSTALLER_MANIFEST) is cross-checked so it can only
 # confirm the same revision, never silently authorize a different one.
 SUPPORTED_INPUTS="${FIFA_SUPPORTED_INPUTS:-${SCRIPT_DIR}/supported-macos-inputs.json}"
+case "${RESTREET_BUILD_PITCH:-OFF}" in
+  ON) [[ "${SUPPORTED_INPUTS}" == "${SCRIPT_DIR}/supported-macos-inputs.json" ]] \
+        || die "Pitch telemetry requires the shipped module hashes" ;;
+  OFF) ;;
+  *) die "RESTREET_BUILD_PITCH must be ON or OFF" ;;
+esac
 if [[ "${SUPPORTED_INPUTS}" != "${SCRIPT_DIR}/supported-macos-inputs.json" ]]; then
   echo "WARN: supported-input set overridden by FIFA_SUPPORTED_INPUTS=${SUPPORTED_INPUTS}"
   echo "      test/advanced only; the shipped revision guard is NOT enforced"
@@ -362,6 +369,7 @@ echo ">>> Configuring game (${PRESET_GAME})..."
   GIT_CEILING_DIRECTORIES="${ROOT}" \
   CC="${CLANG}" CXX="${CLANGXX}" cmake --preset "${PRESET_GAME}" \
     -DRESTREET_BUILD_NATIVE_LIBC="${RESTREET_BUILD_NATIVE_LIBC:-OFF}" \
+    -DRESTREET_BUILD_PITCH="${RESTREET_BUILD_PITCH:-OFF}" \
     -DREXSDK_DIR="${REXGLUE_DIR}" \
     -DREXGLUE_USE_VULKAN=ON -DREXGLUE_USE_D3D12=OFF \
     -DREXGLUE_OUTPUT_DIRECTORY="${WORKSPACE}/out/build/${PRESET_GAME}/runtime" \

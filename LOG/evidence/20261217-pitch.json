@@ -1,0 +1,85 @@
+{
+  "date": "2026-12-17",
+  "source": "20261217-161129-e104f2",
+  "setup": "Apple Silicon, battery, isolated fresh cache, normal preset, telemetry and perf-diag, Chicago vs Chivas USA, Adidas Z5, first half after CPU goal",
+  "exit": 0,
+  "pass": {
+    "ok": true,
+    "team": 0,
+    "lx": -0.95,
+    "ly": 0.2,
+    "hold_ms": 220,
+    "actions_before": 13,
+    "actions_after": 14,
+    "press_packet": 28,
+    "release_packet": 29,
+    "history_seq_first": 4267,
+    "history_seq_last": 4365,
+    "sample_count": 99,
+    "baseline_rejected": 0,
+    "paused_frame": 431,
+    "pause_ack_next_frame": 432,
+    "resume_after_frame": 432,
+    "capture_suspended": true,
+    "capture_resumed": true,
+    "evaluation": {
+      "actor": 4,
+      "attempted_delta": 1,
+      "ball_move": 21.322,
+      "candidate_delay_ns": 511990000,
+      "completed_delta": 1,
+      "completion_delay_ns": 696403000,
+      "elapsed_ns": 1208393000,
+      "ok": true,
+      "pre_delay_ns": 21469000,
+      "reason": "ok",
+      "receiver": 3,
+      "receiver_distance": 2.279,
+      "samples": 38
+    }
+  },
+  "active_publications": {
+    "count": 3200,
+    "duration_s": 106.473,
+    "pub_rate_per_s": 30.054,
+    "tick_rate_per_s": 60.109,
+    "dt_ms": {
+      "min": 7.75,
+      "p50": 33.266,
+      "p90": 37.798,
+      "p95": 39.293,
+      "p99": 43.362,
+      "max": 131.299
+    },
+    "hitch_counts": {
+      "gt_40ms": 109,
+      "gt_50ms": 8,
+      "gt_67ms": 2,
+      "gt_100ms": 2,
+      "gt_200ms": 0,
+      "gt_500ms": 0
+    }
+  },
+  "diagnostic_event": {
+    "suspended_seq_interior": [
+      2790,
+      3651
+    ],
+    "seq_endpoints": [
+      2932,
+      2933,
+      2934
+    ],
+    "publication_gaps_ms": [
+      131.299,
+      130.362
+    ],
+    "host_window_max_new_frame_gap_ms": 248.401,
+    "silence_blocks_before": 49,
+    "silence_blocks_after": 73,
+    "audio_block_frames": 256,
+    "sample_rate_hz": 48000,
+    "submit_gap_max_ms": 68.297
+  },
+  "limits": "One instrumented session. The candidate is a prediction. Clocks were aligned through wall time. Events coincide within reporting windows. Physical speaker output and deterministic replay were not measured."
+}
