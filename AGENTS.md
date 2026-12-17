@@ -70,7 +70,9 @@ the current December overnight work only, with isolated saves, local capture,
 offline play and virtual input. Avoid sign-ins, agreements and network modes.
 Keep benchmarks and heavy builds out of manual comparisons. Announce the time
 limit. Stop only the process you launched, gracefully, and preserve its actual
-exit status. Avoid OS window automation.
+exit status. Avoid OS window automation. Do not attach `sample` to the owner’s live game.
+A two-second request coincided with a 7.58-second freeze on this Mac.
+Prefer the built-in timing flags in a separate diagnostic session.
 
 ## Repeatable agent smoke check
 

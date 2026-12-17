@@ -1462,6 +1462,24 @@ from model decisions. The offline tempo tool found 2.156 s eligible and
 0.348 s stationary across the earlier 99-sample pass window. This small
 window cannot characterize a match or prove who had the ball.
 
+### 17 December 2026 — owner keyboard session and profiling interference
+
+The owner reported poor performance in the isolated keyboard session.
+Capture, virtual input, pitch telemetry and timing instrumentation were off.
+The Mac was on battery with Low Power Mode disabled. Process CPU was about
+271–324% and NSProcessInfo reported fair thermal conditions at the spot
+checks. The last of 119 pipeline creations occurred at 22:01:20 IST.
+The two VM checks seven seconds apart showed unchanged swap counters.
+These observations cannot establish a frame rate or a specific cause.
+
+A two-second external `sample` request at 22:03:00.042 IST returned only
+two wall observations per thread. The owner reported a full freeze. The
+normal log stream went silent for 7.583 seconds ending at 22:03:07.675.
+The next largest gap in the inspected period was 0.156 seconds. The
+timing strongly implicates the profiler in that interruption. Discard
+the sample as performance evidence. Never repeat this during human play.
+The earlier performance issue preceded sampling and remains open.
+
 ## Next work
 
 - Use the installed app for a manual match, then validate save/reload, longer
