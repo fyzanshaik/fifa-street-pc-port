@@ -252,6 +252,22 @@ class StutterAnalyzerTests(unittest.TestCase):
         write_runtime(path, rows, truncated_tail=truncated_tail)
         return path
 
+    def test_window_maxima_reset_while_run_maxima_persist(self):
+        path = self.runtime_fixture([
+            audio_row(1_000_000, submit_gap_max_us=68000),
+            audio_row(2_000_000, submit_gap_max_us=68000, window_submit_gap_max_us=68000,
+                      window_submit_gaps_gt_42ms=1, window_queue_min=0),
+            audio_row(3_000_000, submit_gap_max_us=68000, window_submit_gap_max_us=5000,
+                      window_submit_gaps_gt_42ms=0, window_queue_min=3),
+        ])
+        report = STUTTER.analyze(runtime_jsonl_path=path)
+        windows = report["details"]["runtime_jsonl"]["audio"]["clients"][0]["windows"]
+        self.assertNotIn("window_submit_gap_max_us", windows[0])
+        self.assertEqual(windows[1]["window_submit_gaps_gt_42ms"], 1)
+        self.assertEqual(windows[1]["window_queue_min"], 0)
+        self.assertEqual(windows[2]["window_submit_gap_max_us"], 5000)
+        self.assertEqual(windows[2]["submit_gap_max_ms"], 68)
+
     def test_only_game_log_marks_audio_and_cadence_unmeasured(self):
         game = self.dir / "game.log"
         write_game_log(game, [

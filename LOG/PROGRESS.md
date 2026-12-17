@@ -1421,6 +1421,24 @@ host presentation gap. This reproduces the timing problem even with image
 capture suspended. See [diagnostics and limits](../docs/MATCH-STUTTER.md).
 No change to synchronization, audio buffering or normal play was made.
 
+### 17 December 2026 — audio reporting windows
+
+A run-wide peak could hide later stalls. The fifth Mac patch adds
+per-report queue extrema, submission and callback gaps and threshold
+counts under the existing diagnostics switch. The analyzer preserves
+these fields when present. No default queue size or audio mix changed.
+
+We relinked a separate candidate runtime from the release build with the
+new diagnostics and SDL driver objects. An added SDL assertion caught
+a real reporting error. An empty request followed by a refill could
+miss the zero depth in both stereo and six-channel tests (46/48).
+Recording the empty pull fixed both cases. The linked suite passed
+48/48 with diagnostics enabled, 35/35 disabled. Standalone and concurrent
+ThreadSanitizer checks passed. All 15 analyzer fixtures passed.
+The initial candidate preflight compared against the unchanged production
+runtime and correctly rejected the new bytes. The candidate uses its own
+link output as the runtime reference and the production GPU reference.
+
 ## Next work
 
 - Use the installed app for a manual match, then validate save/reload, longer

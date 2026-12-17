@@ -1,0 +1,149 @@
+diff --git a/include/rex/perf/runtime_diagnostics.h b/include/rex/perf/runtime_diagnostics.h
+--- a/include/rex/perf/runtime_diagnostics.h
++++ b/include/rex/perf/runtime_diagnostics.h
+@@ -16,8 +16,26 @@
+   auto old = counter.load(std::memory_order_relaxed);
+   while (old < value && !counter.compare_exchange_weak(old, value, std::memory_order_relaxed)) {}
+ }
++inline void Min(std::atomic<uint64_t>& counter, uint64_t value) {
++  auto old = counter.load(std::memory_order_relaxed);
++  while (old > value && !counter.compare_exchange_weak(old, value, std::memory_order_relaxed)) {}
++}
+
+ struct AudioProbe {
++  static constexpr uint64_t kNoQueueSample = ~uint64_t{0};
++  static constexpr uint64_t kSubmitGap21MsUs = 21000;
++  static constexpr uint64_t kSubmitGap42MsUs = 42000;
++  static constexpr uint64_t kCallbackGap42MsUs = 42000;
++  struct WindowSnapshot {
++    uint64_t submit_gap_max_us = 0;
++    uint64_t callback_gap_max_us = 0;
++    uint64_t callback_max_us = 0;
++    uint64_t queue_min = 0;
++    uint64_t queue_max = 0;
++    uint64_t submit_gaps_gt_21ms = 0;
++    uint64_t submit_gaps_gt_42ms = 0;
++    uint64_t callback_gaps_gt_42ms = 0;
++  };
+   uint64_t id = 0;
+   uint32_t stream_channels = 0, device_channels = 0, device_rate = 0, device_frames = 0;
+   std::atomic<uint64_t> submitted{0}, consumed{0}, silence_blocks{0}, muted_blocks{0};
+@@ -32,13 +50,31 @@
+   std::atomic<uint64_t> queue_depth{0}, queue_max{0};
+   std::atomic<uint64_t> submit_gap_max_us{0}, callback_gap_max_us{0}, callback_max_us{0};
+   std::atomic<bool> closed{false};
++  std::atomic<uint64_t> submit_gaps_gt_21ms{0}, submit_gaps_gt_42ms{0}, callback_gaps_gt_42ms{0};
++  std::atomic<uint64_t> window_submit_gap_max_us{0}, window_callback_gap_max_us{0}, window_callback_max_us{0};
++  std::atomic<uint64_t> window_queue_min{kNoQueueSample}, window_queue_max{0};
++  std::atomic<uint64_t> window_submit_gaps_gt_21ms{0}, window_submit_gaps_gt_42ms{0}, window_callback_gaps_gt_42ms{0};
+
+   void SetQueueDepth(uint64_t depth) {
+     queue_depth.store(depth, std::memory_order_relaxed);
+     Max(queue_max, depth);
++    Min(window_queue_min, depth);
++    Max(window_queue_max, depth);
+   }
+   void Submitted(uint64_t now, const void* pcm, size_t bytes, uint64_t depth) {
+-    if (last_submit_ && now >= last_submit_) Max(submit_gap_max_us, now - last_submit_);
++    if (last_submit_ && now >= last_submit_) {
++      const uint64_t gap = now - last_submit_;
++      Max(submit_gap_max_us, gap);
++      Max(window_submit_gap_max_us, gap);
++      if (gap > kSubmitGap21MsUs) {
++        submit_gaps_gt_21ms.fetch_add(1, std::memory_order_relaxed);
++        window_submit_gaps_gt_21ms.fetch_add(1, std::memory_order_relaxed);
++        if (gap > kSubmitGap42MsUs) {
++          submit_gaps_gt_42ms.fetch_add(1, std::memory_order_relaxed);
++          window_submit_gaps_gt_42ms.fetch_add(1, std::memory_order_relaxed);
++        }
++      }
++    }
+     last_submit_ = now;
+     uint64_t hash = 14695981039346656037ull;
+     bool zero = true;
+@@ -83,13 +119,45 @@
+     SetQueueDepth(depth);
+   }
+   void BeginCallback(uint64_t now, int bytes) {
+-    if (last_callback_ && now >= last_callback_) Max(callback_gap_max_us, now - last_callback_);
++    if (last_callback_ && now >= last_callback_) {
++      const uint64_t gap = now - last_callback_;
++      Max(callback_gap_max_us, gap);
++      Max(window_callback_gap_max_us, gap);
++      if (gap > kCallbackGap42MsUs) {
++        callback_gaps_gt_42ms.fetch_add(1, std::memory_order_relaxed);
++        window_callback_gaps_gt_42ms.fetch_add(1, std::memory_order_relaxed);
++      }
++    }
+     last_callback_ = now;
+     callbacks.fetch_add(1, std::memory_order_relaxed);
+     if (bytes > 0) requested_bytes.fetch_add(static_cast<uint64_t>(bytes), std::memory_order_relaxed);
+   }
+   void EndCallback(uint64_t start, uint64_t end) {
+-    if (end >= start) Max(callback_max_us, end - start);
++    if (end >= start) {
++      const uint64_t duration = end - start;
++      Max(callback_max_us, duration);
++      Max(window_callback_max_us, duration);
++    }
++  }
++  WindowSnapshot TakeWindow() {
++    WindowSnapshot w;
++    const uint64_t depth = queue_depth.load(std::memory_order_relaxed);
++    w.submit_gap_max_us = window_submit_gap_max_us.exchange(0, std::memory_order_relaxed);
++    w.callback_gap_max_us = window_callback_gap_max_us.exchange(0, std::memory_order_relaxed);
++    w.callback_max_us = window_callback_max_us.exchange(0, std::memory_order_relaxed);
++    w.submit_gaps_gt_21ms = window_submit_gaps_gt_21ms.exchange(0, std::memory_order_relaxed);
++    w.submit_gaps_gt_42ms = window_submit_gaps_gt_42ms.exchange(0, std::memory_order_relaxed);
++    w.callback_gaps_gt_42ms = window_callback_gaps_gt_42ms.exchange(0, std::memory_order_relaxed);
++    const uint64_t raw_qmin = window_queue_min.exchange(kNoQueueSample, std::memory_order_relaxed);
++    const uint64_t raw_qmax = window_queue_max.exchange(0, std::memory_order_relaxed);
++    if (raw_qmin == kNoQueueSample) {
++      w.queue_min = depth;
++      w.queue_max = depth > raw_qmax ? depth : raw_qmax;
++    } else {
++      w.queue_min = raw_qmin;
++      w.queue_max = raw_qmin > raw_qmax ? raw_qmin : raw_qmax;
++    }
++    return w;
+   }
+
+  private:
+diff --git a/src/core/runtime_diagnostics.cpp b/src/core/runtime_diagnostics.cpp
+--- a/src/core/runtime_diagnostics.cpp
++++ b/src/core/runtime_diagnostics.cpp
+@@ -121,6 +121,7 @@
+     }
+     const auto elapsed = static_cast<unsigned long long>(NowUs() - anchor);
+     for (const auto& p : probes) {
++      const auto win = p->TakeWindow();
+       // Probes are retained for the session so short-lived drivers remain visible.
+       std::fprintf(file, "{\"type\":\"audio\",\"elapsed_us\":%llu,\"id\":%llu,"
+           "\"stream_channels\":%u,\"device_channels\":%u,\"device_rate\":%u,\"device_frames\":%u",
+@@ -136,7 +137,15 @@
+       FIELD(pcm_peak_bits);
+       FIELD(submit_gap_max_us); FIELD(callback_gap_max_us); FIELD(callback_max_us);
+       FIELD(closed);
++      FIELD(submit_gaps_gt_21ms); FIELD(submit_gaps_gt_42ms); FIELD(callback_gaps_gt_42ms);
+ #undef FIELD
++#define WINDOW_FIELD(name) std::fprintf(file, ",\"window_" #name "\":%llu", \
++    static_cast<unsigned long long>(win.name))
++      WINDOW_FIELD(submit_gap_max_us); WINDOW_FIELD(callback_gap_max_us); WINDOW_FIELD(callback_max_us);
++      WINDOW_FIELD(queue_min); WINDOW_FIELD(queue_max);
++      WINDOW_FIELD(submit_gaps_gt_21ms); WINDOW_FIELD(submit_gaps_gt_42ms);
++      WINDOW_FIELD(callback_gaps_gt_42ms);
++#undef WINDOW_FIELD
+       std::fputs("}\n", file);
+     }
+     for (size_t i = 0; i < count; ++i) {
+diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
+--- a/src/audio/sdl/sdl_audio_driver.cpp
++++ b/src/audio/sdl/sdl_audio_driver.cpp
+@@ -202,6 +202,7 @@
+     static uint32_t sdl_callback_count = 0;
+     std::unique_lock<std::mutex> guard(driver->frames_mutex_);
+     if (driver->frames_queued_.empty()) {
++      if (probe) probe->SetQueueDepth(0);
+       if (sdl_callback_count < 10) {
+         REXAPU_DEBUG("SDLCallback: no frames queued (silence)");
+         sdl_callback_count++;

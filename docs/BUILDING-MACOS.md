@@ -142,8 +142,9 @@ The script:
 2. verifies and applies `patches/rexglue-macos-base.patch` once
    (`git apply --check`, then `git apply`), then applies
    `patches/rexglue-macos-portability.patch`,
-   `patches/rexglue-macos-drawable-recovery.patch` and
-   `patches/rexglue-macos-texture-fetch.patch` on top, in that order (the
+   `patches/rexglue-macos-drawable-recovery.patch`,
+   `patches/rexglue-macos-texture-fetch.patch` and
+   `patches/rexglue-macos-audio-windows.patch` on top, in that order (the
    Windows code paths in the project patch are unchanged, including the
    recompiled-module loader);
 3. configures and builds the ReXGlue SDK for `mac-arm64` with Vulkan enabled
@@ -309,12 +310,12 @@ What is and is not verified:
   is fixed.
 
 `scripts/test-macos-patch-sequence.sh` exercises the ordered application of the
-four patches (through `scripts/rexglue-patches.sh`) against real pinned source
+five patches (through `scripts/rexglue-patches.sh`) against real pinned source
 trees in temporary directories: a fresh apply, an incremental apply on top of the
 base patches, a no-op re-run on a fully patched tree, and rejection of a
 conflicting tree. It also covers the cases the ordering makes easy to get wrong:
 a fully patched tree with an earlier patch's file reverted, a higher patch
-present with a lower one missing, and a conflict in only the last patch (all
+present with a lower one missing, and a conflict in a later patch (all
 rejected with the tree left unchanged), plus an unrelated edit outside the hunks
 (accepted and kept). The helper dry-runs the whole stack in an isolated copy of
 the touched files before it writes anything, so a failure never leaves a
@@ -346,6 +347,17 @@ bash scripts/test-macos-vulkan-texture-fetch.sh
 
 An owner-driven check of affected menu/UI rendering is still required before
 claiming a visible in-game improvement. This backport carries no FPS claim.
+
+## Audio diagnostics
+
+The fifth patch adds interval maxima, queue bounds and gap counts when
+runtime diagnostics are enabled. See [match measurements](MATCH-STUTTER.md).
+The probe layout changed. Rebuild the runtime including both the SDL audio
+driver and the diagnostics reporter before linking the full test. Use
+`bash scripts/test-macos-runtime-diagnostics.sh --standalone` for a source
+check or pass the directory containing the rebuilt `librexruntime.dylib`
+to include the real SDL software-stream callbacks. Never mix old libraries
+with the new headers.
 
 ## Experimental pitch telemetry
 
@@ -842,14 +854,17 @@ git -C ReXGlue apply "$PWD/patches/rexglue-macos-base.patch"
 git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-portability.patch"
 git -C ReXGlue apply "$PWD/patches/rexglue-macos-portability.patch"
 # macOS drawable/acquire recovery, after the portability fix.
-# The four patches form a stack: scripts/rexglue-patches.sh dry-runs the whole
+# The five patches form a stack: scripts/rexglue-patches.sh dry-runs the whole
 # stack in an isolated copy, then applies exactly the missing ones in this order,
 # and rejects a conflicting or partially patched tree without writing anything.
 git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-drawable-recovery.patch"
 git -C ReXGlue apply "$PWD/patches/rexglue-macos-drawable-recovery.patch"
-# Focused upstream Vulkan texture decoder backport, applied last.
+# Focused upstream Vulkan texture decoder backport.
 git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-texture-fetch.patch"
 git -C ReXGlue apply "$PWD/patches/rexglue-macos-texture-fetch.patch"
+# Audio diagnostics for each reporting window.
+git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-audio-windows.patch"
+git -C ReXGlue apply "$PWD/patches/rexglue-macos-audio-windows.patch"
 ```
 
 Do not assume a newer ReXGlue revision is compatible with the patch. The patch

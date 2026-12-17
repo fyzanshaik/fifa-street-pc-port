@@ -150,7 +150,8 @@ capture and inspect the current state before issuing another command.
 - Pinned SDK: `c94f5ebdcb3c9d1a460ca48e04f9758448f8d518`.
 - Ordered production stack: `rexglue-macos-base.patch`, then
   `rexglue-macos-portability.patch`, then `rexglue-macos-drawable-recovery.patch`,
-  then `rexglue-macos-texture-fetch.patch` (focused upstream Vulkan decoder fix).
+  then `rexglue-macos-texture-fetch.patch` (focused upstream Vulkan decoder fix),
+  then `rexglue-macos-audio-windows.patch` (opt-in diagnostic counters).
   Use `scripts/rexglue-patches.sh`; do not apply old presentation/input experiment
   patches on top or decide stack state from one reverse-check.
 - Mac uses Vulkan/MoltenVK, synchronous queue submission, unpaced **host**

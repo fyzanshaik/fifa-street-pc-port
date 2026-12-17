@@ -5,16 +5,18 @@
 # ordered ReXGlue patch stack to the pinned SDK checkout.
 #
 # The patches form a stack (project changes, then macOS portability, then the
-# macOS drawable/acquire recovery, then the texture-fetch backport). A later
-# patch edits context an earlier one also matches, so its reverse-check fails
-# once the later patch is applied. These tests build a real source tree with
-# `git archive`, drive the helper with real `git apply`, and assert with real
-# tree hashes - not output regexes:
+# macOS drawable/acquire recovery, then the texture-fetch backport, then the
+# per-window audio diagnostics patch). A later patch edits context an
+# earlier one also matches, so its reverse-check fails once the later patch is
+# applied. These tests build a real source tree with `git archive`, drive the
+# helper with real `git apply`, and assert with real tree hashes - not output
+# regexes:
 #
 #   fresh base        -> every patch applied, byte-identical to a plain
 #                        sequential apply
-#   old production stack -> only the texture-fetch patch applied (the three
-#                           present ones are left alone)
+#   previous stack    -> only the audio-windows patch applied (the four
+#                        present ones are left alone)
+#   all old prefixes  -> each valid prefix completes to the full stack
 #   fully patched     -> re-run is a no-op (exit 0, tree hash unchanged)
 #   conflicting tree  -> rejected (non-zero, tree hash unchanged)
 #   reverted earlier  -> fully patched with an earlier patch's file reverted is
@@ -22,7 +24,7 @@
 #                        the whole prefix is present (tree hash unchanged)
 #   missing lower     -> a valid higher patch with a missing lower patch is
 #                        rejected rather than silently treated as that prefix
-#   late conflict     -> a conflict in only a later patch is rejected before any
+#   late conflict     -> a conflict in a later patch is rejected before any
 #                        patch is applied, so there is no partial mutation
 #   unrelated edit    -> a valid stack carrying an unrelated edit outside the
 #                        hunks is accepted and the edit preserved
@@ -43,7 +45,9 @@ LOCAL_PATCH="${ROOT}/patches/rexglue-macos-base.patch"
 PORTABILITY_PATCH="${ROOT}/patches/rexglue-macos-portability.patch"
 RECOVERY_PATCH="${ROOT}/patches/rexglue-macos-drawable-recovery.patch"
 TEXTURE_PATCH="${ROOT}/patches/rexglue-macos-texture-fetch.patch"
-STACK=("${LOCAL_PATCH}" "${PORTABILITY_PATCH}" "${RECOVERY_PATCH}" "${TEXTURE_PATCH}")
+AUDIO_WINDOWS_PATCH="${ROOT}/patches/rexglue-macos-audio-windows.patch"
+STACK=("${LOCAL_PATCH}" "${PORTABILITY_PATCH}" "${RECOVERY_PATCH}" \
+  "${TEXTURE_PATCH}" "${AUDIO_WINDOWS_PATCH}")
 WORK="${REXGLUE_PATCHSEQ_WORK:-${ROOT}/build/macos/logs/recovery-build-integration/patch-sequence}"
 
 PASSED=0
@@ -86,9 +90,9 @@ run_helper() {
   bash "${HELPER}" "${TREE}" "$@"
 }
 
-# --- fresh base -> all four patches (parity with a plain sequential apply) ---
+# --- fresh base -> all five patches (parity with a plain sequential apply) ---
 echo ""
-echo "== fresh base -> all four patches =="
+echo "== fresh base -> all five patches =="
 reset_tree
 fresh_before="$(tree_hash)"
 if run_helper "${STACK[@]}" \
@@ -104,10 +108,10 @@ if [[ "${fresh_after}" != "${fresh_before}" ]]; then
 else
   bad "fresh base: helper changed nothing"
 fi
-if git -C "${TREE}" apply --reverse --check "${TEXTURE_PATCH}" >/dev/null 2>&1; then
-  ok "fresh base: texture-fetch patch is present at the top of the stack"
+if git -C "${TREE}" apply --reverse --check "${AUDIO_WINDOWS_PATCH}" >/dev/null 2>&1; then
+  ok "fresh base: audio-windows patch is present at the top of the stack"
 else
-  bad "fresh base: texture-fetch patch missing after apply"
+  bad "fresh base: audio-windows patch missing after apply"
 fi
 
 reset_tree
@@ -115,6 +119,7 @@ git -C "${TREE}" apply "${LOCAL_PATCH}"
 git -C "${TREE}" apply "${PORTABILITY_PATCH}"
 git -C "${TREE}" apply "${RECOVERY_PATCH}"
 git -C "${TREE}" apply "${TEXTURE_PATCH}"
+git -C "${TREE}" apply "${AUDIO_WINDOWS_PATCH}"
 reference_hash="$(tree_hash)"
 if [[ "${fresh_after}" == "${reference_hash}" ]]; then
   ok "fresh base: result is byte-identical to a plain sequential apply"
@@ -122,44 +127,46 @@ else
   bad "fresh base: result differs from a plain sequential apply"
 fi
 
-# --- old production stack -> only the texture-fetch patch is applied ---------
+# --- previous four-patch tree -> only the audio-windows patch is applied -----
 echo ""
-echo "== base patches applied -> only texture-fetch is applied =="
-reset_tree
-git -C "${TREE}" apply "${LOCAL_PATCH}"
-git -C "${TREE}" apply "${PORTABILITY_PATCH}"
-git -C "${TREE}" apply "${RECOVERY_PATCH}"
-incremental_before="$(tree_hash)"
-if run_helper "${STACK[@]}" \
-    >"${WORK}/incremental.log" 2>&1; then
-  ok "base patches: helper exits 0"
-else
-  bad "base patches: helper failed (see ${WORK}/incremental.log)"
-  sed 's/^/       /' "${WORK}/incremental.log"
-fi
-incremental_after="$(tree_hash)"
-if git -C "${TREE}" apply --reverse --check "${TEXTURE_PATCH}" >/dev/null 2>&1 \
-    && ! git -C "${TREE}" apply --check "${TEXTURE_PATCH}" >/dev/null 2>&1; then
-  ok "base patches: texture-fetch applied exactly once"
-else
-  bad "base patches: texture-fetch not applied exactly once"
-fi
-# The three already-present patches must have been untouched: the result equals
-# applying only the texture-fetch patch to the base-patched tree.
+echo "== previous four-patch tree -> only audio-windows is applied =="
 reset_tree
 git -C "${TREE}" apply "${LOCAL_PATCH}"
 git -C "${TREE}" apply "${PORTABILITY_PATCH}"
 git -C "${TREE}" apply "${RECOVERY_PATCH}"
 git -C "${TREE}" apply "${TEXTURE_PATCH}"
+incremental_before="$(tree_hash)"
+if run_helper "${STACK[@]}" \
+    >"${WORK}/incremental.log" 2>&1; then
+  ok "previous four-patch tree: helper exits 0"
+else
+  bad "previous four-patch tree: helper failed (see ${WORK}/incremental.log)"
+  sed 's/^/       /' "${WORK}/incremental.log"
+fi
+incremental_after="$(tree_hash)"
+if git -C "${TREE}" apply --reverse --check "${AUDIO_WINDOWS_PATCH}" >/dev/null 2>&1 \
+    && ! git -C "${TREE}" apply --check "${AUDIO_WINDOWS_PATCH}" >/dev/null 2>&1; then
+  ok "previous four-patch tree: audio-windows applied exactly once"
+else
+  bad "previous four-patch tree: audio-windows not applied exactly once"
+fi
+# The four already-present patches must have been untouched: the result equals
+# applying only the audio-windows patch to the four-patch tree.
+reset_tree
+git -C "${TREE}" apply "${LOCAL_PATCH}"
+git -C "${TREE}" apply "${PORTABILITY_PATCH}"
+git -C "${TREE}" apply "${RECOVERY_PATCH}"
+git -C "${TREE}" apply "${TEXTURE_PATCH}"
+git -C "${TREE}" apply "${AUDIO_WINDOWS_PATCH}"
 incremental_reference="$(tree_hash)"
 if [[ "${incremental_after}" == "${incremental_reference}" ]]; then
-  ok "base patches: present patches left unchanged, texture-fetch added"
+  ok "previous four-patch tree: present patches left unchanged, audio-windows added"
 else
-  bad "base patches: result differs from applying only the texture-fetch patch"
+  bad "previous four-patch tree: result differs from applying only audio-windows"
 fi
 
-# Earlier valid prefixes must also advance to the same complete stack.
-for prefix_count in 1 2; do
+# Every older valid prefix must also advance to the same complete stack.
+for prefix_count in 1 2 3 4; do
   reset_tree
   for (( i=0; i<prefix_count; ++i )); do
     git -C "${TREE}" apply "${STACK[i]}"
@@ -217,10 +224,9 @@ else
 fi
 
 # --- fully patched, an earlier patch's file reverted -> rejected --------------
-# The texture-fetch patch's reverse-check still passes (it touches other files),
-# so the highest reverse-applicable patch alone would accept it. The
-# helper must instead reverse the whole prefix and notice the reverted lower
-# patch.
+# The top patch's reverse-check still passes (it touches other files), so the
+# highest reverse-applicable patch alone would accept it. The helper must
+# instead reverse the whole prefix and notice the reverted lower patch.
 echo ""
 echo "== fully patched with an earlier patch file reverted -> rejected =="
 reset_tree
@@ -269,7 +275,7 @@ else
   bad "missing lower patch: helper modified the tree while rejecting"
 fi
 
-# The new independent top patch must not hide a missing recovery patch either.
+# The texture-fetch patch must not hide a missing recovery patch either.
 reset_tree
 git -C "${TREE}" apply "${LOCAL_PATCH}"
 git -C "${TREE}" apply "${PORTABILITY_PATCH}"
@@ -286,18 +292,37 @@ else
   bad "missing recovery: helper modified the tree while rejecting"
 fi
 
-# --- fresh base, a conflict only in a later patch -> rejected, nothing applied -
+# The audio-windows patch must not hide a missing texture-fetch patch either.
+reset_tree
+git -C "${TREE}" apply "${LOCAL_PATCH}"
+git -C "${TREE}" apply "${PORTABILITY_PATCH}"
+git -C "${TREE}" apply "${RECOVERY_PATCH}"
+git -C "${TREE}" apply "${AUDIO_WINDOWS_PATCH}"
+nonprefix_before="$(tree_hash)"
+if run_helper "${STACK[@]}" >"${WORK}/missing-texture.log" 2>&1; then
+  bad "missing texture-fetch: helper accepted audio-windows over a broken prefix"
+else
+  ok "missing texture-fetch: helper rejected the broken prefix"
+fi
+if [[ "$(tree_hash)" == "${nonprefix_before}" ]]; then
+  ok "missing texture-fetch: tree unchanged"
+else
+  bad "missing texture-fetch: helper modified the tree while rejecting"
+fi
+
+# --- fresh base, a conflict in a later patch -> rejected, nothing applied ----
 # Damages only the texture-fetch patch's file, so a helper that applies as it
-# goes would commit the three older patches before failing.
+# goes would commit the three older patches before failing; the audio-windows
+# patch above it must not be applied either.
 echo ""
-echo "== fresh base with a conflict only in the last patch -> rejected =="
+echo "== fresh base with a conflict in a later patch -> rejected =="
 reset_tree
 printf '// not the pinned texture translator\n' \
   > "${TREE}/src/graphics/pipeline/shader/spirv_translator_fetch.cpp"
 late_before="$(tree_hash)"
 if run_helper "${STACK[@]}" \
     >"${WORK}/late-conflict.log" 2>&1; then
-  bad "late conflict: helper accepted a tree the last patch cannot apply to"
+  bad "late conflict: helper accepted a tree a later patch cannot apply to"
 else
   ok "late conflict: helper rejected the tree"
 fi

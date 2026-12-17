@@ -49,6 +49,16 @@ Report capture suspension with `--capture-pause-seq FIRST:LAST` only for
 the verified interior of the interval in that particular session.
 Run `python3 scripts/test-diagnose-match-stutter.py` for synthetic regressions.
 
+### Reading the updated runtime
+
+With the fifth Mac patch, each audio report preserves the cumulative maxima
+and adds `window_submit_gap_max_us`, `window_callback_gap_max_us` and
+`window_callback_max_us`. Check `window_queue_min` and `window_queue_max`
+alongside the delta in `silence_blocks`. Submit gaps above 21 and 42 ms
+and callback gaps above 42 ms have separate counts. The atomic counters
+reset individually, so events near a reporting boundary may appear in
+adjacent reports. Missing window fields in older data mean unknown.
+
 ## Earlier measurements through 17:06 IST
 
 The remaining notes describe the earlier runs, before supervised sessions

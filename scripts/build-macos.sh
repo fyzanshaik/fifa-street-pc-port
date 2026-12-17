@@ -7,8 +7,9 @@
 # modify the Windows path: the PowerShell scripts and MSVC workflow stay as-is.
 #
 # It prepares a pinned ReXGlue SDK, applies the project patch stack once (project
-# changes, macOS portability, drawable/acquire recovery, texture-fetch backport),
-# runs codegen and compiles the host executable plus the two guest modules:
+# changes, macOS portability, drawable/acquire recovery, texture-fetch backport,
+# per-window audio diagnostics), runs codegen and compiles the host
+# executable plus the two guest modules:
 #
 #   fifastreet
 #   libfifastreet_fifadllzf_xex.dylib
@@ -36,6 +37,7 @@ PATCH="${ROOT}/patches/rexglue-macos-base.patch"
 PATCH_MACOS="${ROOT}/patches/rexglue-macos-portability.patch"
 PATCH_RECOVERY="${ROOT}/patches/rexglue-macos-drawable-recovery.patch"
 PATCH_TEXTURE_FETCH="${ROOT}/patches/rexglue-macos-texture-fetch.patch"
+PATCH_AUDIO_WINDOWS="${ROOT}/patches/rexglue-macos-audio-windows.patch"
 TEMPLATE="${ROOT}/Installer/recomp-template"
 
 BUILD_ROOT="${FIFA_BUILD_ROOT:-${ROOT}/build/macos}"
@@ -236,13 +238,15 @@ HEAD_SHA="$(git -C "${REXGLUE_DIR}" rev-parse HEAD)"
 [[ "${HEAD_SHA}" == "${REXGLUE_PIN}" ]] || die "SDK HEAD ${HEAD_SHA} != pin ${REXGLUE_PIN}"
 
 # Apply the patch stack exactly once, in order: project changes, then the macOS
-# portability fix, drawable/acquire recovery, then the texture-fetch backport.
+# portability fix, drawable/acquire recovery, texture-fetch backport, then
+# per-window audio diagnostics.
 # A later patch edits context an earlier one also matches, so its reverse-check
 # alone is not authoritative; scripts/rexglue-patches.sh finds the topmost
 # already-applied patch and applies only what sits above it, rejecting a
 # conflicting tree instead of guessing. See that file for the reasoning.
 "${SCRIPT_DIR}/rexglue-patches.sh" "${REXGLUE_DIR}" \
   "${PATCH}" "${PATCH_MACOS}" "${PATCH_RECOVERY}" "${PATCH_TEXTURE_FETCH}" \
+  "${PATCH_AUDIO_WINDOWS}" \
   || die "failed to apply the ReXGlue patch stack to ${REXGLUE_PIN:0:12}"
 
 # ============================================================================

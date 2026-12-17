@@ -544,6 +544,16 @@ def parse_runtime_jsonl(path, keep_paths=False):
                 "queue_depth": row.get("queue_depth"),
                 "queue_max": row.get("queue_max"),
             }
+            # Older traces have cumulative maxima only. Leave new fields
+            # absent there so an unmeasured gap cannot be mistaken for zero.
+            for key in ("window_submit_gap_max_us", "window_callback_gap_max_us",
+                        "window_callback_max_us", "window_queue_min", "window_queue_max",
+                        "window_submit_gaps_gt_21ms", "window_submit_gaps_gt_42ms",
+                        "window_callback_gaps_gt_42ms"):
+                if key in row:
+                    if type(row[key]) is not int or row[key] < 0:
+                        raise ValueError("invalid audio window counter")
+                    window[key] = row[key]
             entry = clients.setdefault(client, {
                 "id": client,
                 "windows": [],
@@ -2115,7 +2125,7 @@ def _build_axes(details, capture_pause_range):
                 "No guest audio submission starvation signature was observed in the provided runtime.jsonl counters.")
         if audio_summary.get("callback_gap_max_ms") is not None:
             submission_findings.append(
-                "submit_gap_max_us/callback_gap_max_us/callback_max_us are run-wide latched maxima in the current SDK; per-window callback maxima are unmeasured.")
+                "Unprefixed gap fields are run-wide latched maxima. Use window_* fields when present to isolate individual reporting intervals.")
     if (not runtime_audio and pitch is not None
             and pitch.get("active_gameplay", {}).get("hitch_counts", {}).get("gt_50ms", 0) > 0):
         submission_findings.append(

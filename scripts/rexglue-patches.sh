@@ -51,6 +51,7 @@ patch_name() {
     1) echo "macOS portability patch" ;;
     2) echo "macOS drawable-recovery patch" ;;
     3) echo "macOS texture-fetch patch" ;;
+    4) echo "macOS per-window audio diagnostics patch" ;;
     *) echo "patch $(( $1 + 1 ))" ;;
   esac
 }
