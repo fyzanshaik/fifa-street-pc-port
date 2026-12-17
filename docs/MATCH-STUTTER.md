@@ -28,6 +28,22 @@ the underlying cause or measure physical speaker output. Align pitch
 timestamps via the sampler's median wall-clock offset and the runtime
 Unix anchor. The two monotonic clocks have different origins on this Mac.
 
+### What the timing evidence narrows down
+
+The 248 ms gap overlapped a 330 MiB drop in resident memory and a late
+sample from the separate monitor. Audio device callbacks continued at
+about 21 ms intervals. No pipeline was compiled near that dropout.
+The process and monitor both lost time. Memory reclamation and scheduling
+are plausible explanations. Resident memory alone cannot establish
+compression. The later slowdown included longer resolve waits and higher
+CPU time across several threads. We did not measure thermal state or
+clock frequencies, so thermal throttling remains a hypothesis.
+
+Three other host submissions coincided with waits of roughly 34–51 ms
+for the shared queue. Investigate them separately from the audio event.
+Record memory pressure and thermal state in a future comparison before
+changing thread priorities, queue capacity or synchronization.
+
 ### Reproduce with an isolated diagnostic session
 
 Follow the [playbook](AGENT-PLAY.md#read-pitch-coordinates), adding

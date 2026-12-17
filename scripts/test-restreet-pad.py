@@ -74,33 +74,42 @@ class SyntheticBridge:
         *,
         driver_polls=True,
         poll_interval=0.003,
+        slot0_status=STATUS_OK,
         slot1_status=STATUS_PLAYER_NOT_BRIDGED,
         disconnect_on_command=None,
         delay_on_command=None,
         delay_seconds=0.0,
+        fail_press_player=None,
         before_process=None,
     ):
         self.path = str(path)
         self.driver_polls = driver_polls
         self.poll_interval = poll_interval
+        self.slot0_status = slot0_status
         self.slot1_status = slot1_status
         self.disconnect_on_command = disconnect_on_command
         self.delay_on_command = delay_on_command
         self.delay_seconds = delay_seconds
+        self.fail_press_player = fail_press_player
         self.before_process = before_process
 
         self.lock = threading.Lock()
         self.requests = []
         self.connection_count = 0
         self.closed_connections = 0
-        self._owner = 0
         self._next_owner = 1
-        self._held = (0, 0, 0, 0, 0, 0, 0)
-        self._has_expiry = False
-        self._expires_at = 0.0
-        self._last = (0, 0, 0, 0, 0, 0, 0)
-        self._emitted = False
-        self._packet = 0
+        self._slots = {
+            player: {
+                "owner": 0,
+                "held": (0, 0, 0, 0, 0, 0, 0),
+                "has_expiry": False,
+                "expires_at": 0.0,
+                "last": (0, 0, 0, 0, 0, 0, 0),
+                "emitted": False,
+                "packet": 0,
+            }
+            for player in (0, 1)
+        }
 
         self._stop = threading.Event()
         self._listen = None
@@ -150,52 +159,57 @@ class SyntheticBridge:
         except OSError:
             pass
 
-    def _effective(self, now):
-        if self._has_expiry and now >= self._expires_at:
-            self._held = (0, 0, 0, 0, 0, 0, 0)
-            self._has_expiry = False
-            self._expires_at = 0.0
-            self._owner = 0
-        return self._held
+    def _effective(self, player, now):
+        slot = self._slots[player]
+        if slot["has_expiry"] and now >= slot["expires_at"]:
+            slot["held"] = (0, 0, 0, 0, 0, 0, 0)
+            slot["has_expiry"] = False
+            slot["expires_at"] = 0.0
+            slot["owner"] = 0
+        return slot["held"]
 
-    def _read(self, now):
-        effective = self._effective(now)
-        if not self._emitted or effective != self._last:
-            self._packet = (self._packet + 1) & 0xFFFFFFFF
-            self._last = effective
-            self._emitted = True
-        return effective, self._packet
+    def _read(self, player, now):
+        slot = self._slots[player]
+        effective = self._effective(player, now)
+        if not slot["emitted"] or effective != slot["last"]:
+            slot["packet"] = (slot["packet"] + 1) & 0xFFFFFFFF
+            slot["last"] = effective
+            slot["emitted"] = True
+        return effective, slot["packet"]
 
-    def _peek(self, now):
-        return self._effective(now), self._packet
+    def _peek(self, player, now):
+        return self._effective(player, now), self._slots[player]["packet"]
 
-    def _set_state(self, sample, hold_ms, now, owner):
-        self._held = sample
+    def _set_state(self, player, sample, hold_ms, now, owner):
+        slot = self._slots[player]
+        slot["held"] = sample
         if hold_ms:
-            self._has_expiry = True
-            self._expires_at = now + hold_ms / 1000.0
+            slot["has_expiry"] = True
+            slot["expires_at"] = now + hold_ms / 1000.0
         else:
-            self._has_expiry = False
-            self._expires_at = 0.0
-        self._owner = owner
+            slot["has_expiry"] = False
+            slot["expires_at"] = 0.0
+        slot["owner"] = owner
 
     def _clear_owner(self, owner):
-        if self._owner == owner:
-            self._held = (0, 0, 0, 0, 0, 0, 0)
-            self._has_expiry = False
-            self._expires_at = 0.0
-            self._owner = 0
+        for slot in self._slots.values():
+            if slot["owner"] == owner:
+                slot["held"] = (0, 0, 0, 0, 0, 0, 0)
+                slot["has_expiry"] = False
+                slot["expires_at"] = 0.0
+                slot["owner"] = 0
 
-    def driver_read(self, now=None):
+    def driver_read(self, now=None, player=0):
         with self.lock:
             effective, packet = self._read(
-                time.monotonic() if now is None else now
+                player, time.monotonic() if now is None else now
             )
             return effective, packet
 
     def _driver_loop(self):
         while not self._stop.wait(self.poll_interval):
-            self.driver_read()
+            for player in (0, 1):
+                self.driver_read(player=player)
 
     def _accept_loop(self):
         while not self._stop.is_set():
@@ -270,10 +284,19 @@ class SyntheticBridge:
             return encode_response(4, request["player"])
         if request["player"] not in (0, 1):
             return encode_response(5, request["player"])
-        if request["player"] != 0:
+        if request["player"] == 0 and self.slot0_status != STATUS_OK:
+            return encode_response(self.slot0_status, request["player"])
+        if request["player"] == 1 and self.slot1_status != STATUS_OK:
             return encode_response(self.slot1_status, request["player"])
+        if (
+            self.fail_press_player == request["player"]
+            and request["command"] == CMD_SET_STATE
+            and request["buttons"]
+        ):
+            return encode_response(5, request["player"])
         status = STATUS_OK
         now = time.monotonic()
+        player = request["player"]
         with self.lock:
             sample = (
                 request["buttons"],
@@ -285,28 +308,31 @@ class SyntheticBridge:
                 request["ry"],
             )
             if request["command"] == CMD_SET_STATE:
-                self._set_state(sample, request["hold_ms"], now, owner)
+                self._set_state(player, sample, request["hold_ms"], now, owner)
             elif request["command"] == CMD_PRESS:
-                held = list(self._held)
+                held = list(self._slots[player]["held"])
                 held[0] |= request["buttons"]
-                self._set_state(tuple(held), request["hold_ms"], now, owner)
+                self._set_state(
+                    player, tuple(held), request["hold_ms"], now, owner
+                )
             elif request["command"] == CMD_RELEASE:
-                held = list(self._held)
+                slot = self._slots[player]
+                held = list(slot["held"])
                 if request["buttons"] == 0:
                     held = [0, 0, 0, 0, 0, 0, 0]
                 else:
                     held[0] &= ~request["buttons"] & 0xFFFF
-                self._held = tuple(held)
-                self._has_expiry = False
-                self._expires_at = 0.0
-            effective, packet = self._peek(now)
+                slot["held"] = tuple(held)
+                slot["has_expiry"] = False
+                slot["expires_at"] = 0.0
+            effective, packet = self._peek(player, now)
         return encode_response(
             status, request["player"], effective[0], packet
         )
 
-    def effective_state(self):
+    def effective_state(self, player=0):
         with self.lock:
-            effective, packet = self._peek(time.monotonic())
+            effective, packet = self._peek(player, time.monotonic())
             return effective, packet
 
     def snapshot_requests(self):
@@ -912,6 +938,592 @@ class PadTests(unittest.TestCase):
             self.assert_no_driver_read(result)
             pad.close()
             pad.close()
+        finally:
+            pad.close()
+
+    def test_single_rejects_slot1_and_invalid_players_without_io(self):
+        bridge = self.make_bridge()
+        pad = pad_module.Pad(self.socket_path)
+        try:
+            before = len(bridge.snapshot_requests())
+            for player in (1, True, False, 2, -1, "0", 1.5, None):
+                with self.subTest(player=player):
+                    result = pad.act(buttons="A", hold_ms=40, player=player)
+                    self.assertFalse(result["ok"])
+                    self.assertIsNotNone(result["error"])
+                    self.assertEqual(result["stage"], "validation")
+                    self.assert_no_driver_read(result)
+                    self.assert_json_result(result)
+            self.assertEqual(len(bridge.snapshot_requests()), before)
+            self.assertEqual(
+                bridge.effective_state()[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assertTrue(
+                pad.act(buttons="A", hold_ms=40, player=0)["ok"]
+            )
+        finally:
+            pad.close()
+
+    def test_dual_constructor_requires_both_slots_on_one_connection(self):
+        bridge = self.make_bridge()
+        with self.assertRaisesRegex(RuntimeError, "slot 1|dual"):
+            pad_module.Pad(self.socket_path, dual=True)
+        self.assertTrue(
+            self.wait_for(lambda: bridge.closed_connections >= 1)
+        )
+        bridge.stop()
+
+        bridge = self.make_bridge(slot0_status=6, slot1_status=0)
+        with self.assertRaisesRegex(RuntimeError, "slot 0|dual"):
+            pad_module.Pad(self.socket_path, dual=True)
+        bridge.stop()
+
+        bridge = self.make_bridge(slot1_status=0)
+        try:
+            with self.assertRaises(ValueError):
+                pad_module.Pad(self.socket_path, dual=1)
+            self.assertEqual(bridge.connection_count, 0)
+            pad = pad_module.Pad(self.socket_path, dual=True)
+            try:
+                self.assertEqual(bridge.connection_count, 1)
+                self.assertFalse(pad._slot_1_rejected)
+                players = [
+                    request["player"]
+                    for request in bridge.snapshot_requests()
+                ]
+                self.assertIn(0, players)
+                self.assertIn(1, players)
+                result = pad.act(buttons="A", hold_ms=40, player=1)
+                self.assertTrue(result["ok"], result.get("error"))
+                self.assertEqual(result["player"], 1)
+                self.assertFalse(result["slot_1_rejected"])
+                self.assertTrue(result["driver_read"]["press"])
+                self.assertTrue(result["driver_read"]["release"])
+                self.assertEqual(bridge.connection_count, 1)
+                states = self.state_requests(bridge)
+                self.assertEqual(
+                    [state["player"] for state in states], [1, 1]
+                )
+                self.assertEqual(states[0]["buttons"], 0x1000)
+                self.assertEqual(states[1]["buttons"], 0)
+                self.assert_json_result(result)
+                before = len(bridge.snapshot_requests())
+                pad.close()
+                closed = pad.act_pair(
+                    {"buttons": "A", "hold_ms": 40},
+                    {"buttons": "B", "hold_ms": 40},
+                )
+                self.assertFalse(closed["ok"])
+                self.assertIn("closed", closed["error"])
+                self.assertEqual(len(bridge.snapshot_requests()), before)
+                self.assert_json_result(closed)
+            finally:
+                pad.close()
+        finally:
+            bridge.stop()
+
+    def test_dual_act_pair_sends_both_sets_together_and_holds_once(self):
+        bridge = self.make_bridge(slot1_status=0)
+        pad = pad_module.Pad(self.socket_path, dual=True)
+        try:
+            result = pad.act_pair(
+                {"buttons": "A,X", "hold_ms": 60, "lx": 1.0, "lt": 0.4},
+                {"buttons": "B", "hold_ms": 60, "ry": -0.5, "rt": 0.8},
+            )
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertIsNone(result["error"])
+            self.assert_json_result(result)
+            self.assertGreaterEqual(result["hold_elapsed_ms"], 55.0)
+            self.assertEqual(
+                result["first"]["hold_elapsed_ms"],
+                result["hold_elapsed_ms"],
+            )
+            self.assertEqual(
+                result["second"]["hold_elapsed_ms"],
+                result["hold_elapsed_ms"],
+            )
+            for slot, key, mask in (
+                (0, "first", 0x5000),
+                (1, "second", 0x2000),
+            ):
+                info = result[key]
+                self.assertTrue(info["ok"], info.get("error"))
+                self.assertEqual(info["player"], slot)
+                self.assertEqual(info["request"]["button_mask"], mask)
+                self.assertTrue(info["driver_read"]["press"])
+                self.assertTrue(info["driver_read"]["release"])
+                self.assertNotEqual(
+                    info["before_packet"], info["press_packet"]
+                )
+                self.assertNotEqual(
+                    info["press_packet"], info["release_packet"]
+                )
+                self.assertEqual(info["packet"], info["release_packet"])
+                self.assert_json_result(info)
+            self.assertEqual(result["first"]["request"]["raw"]["lx"], 32767)
+            self.assertEqual(result["first"]["request"]["raw"]["lt"], 102)
+            self.assertEqual(result["second"]["request"]["raw"]["ry"], -16384)
+            self.assertEqual(result["second"]["request"]["raw"]["rt"], 204)
+            states = self.state_requests(bridge)
+            self.assertEqual(
+                [state["player"] for state in states], [0, 1, 0, 1]
+            )
+            self.assertEqual(
+                [state["buttons"] for state in states],
+                [0x5000, 0x2000, 0, 0],
+            )
+            self.assertEqual(
+                [state["hold_ms"] for state in states], [60, 60, 0, 0]
+            )
+            requests = bridge.snapshot_requests()
+            press_indexes = [
+                index
+                for index, request in enumerate(requests)
+                if request["command"] == CMD_SET_STATE
+                and request["buttons"]
+            ]
+            self.assertEqual(press_indexes[1], press_indexes[0] + 1)
+            release_indexes = [
+                index
+                for index, request in enumerate(requests)
+                if request["command"] == CMD_SET_STATE
+                and not request["buttons"]
+            ]
+            self.assertEqual(release_indexes[1], release_indexes[0] + 1)
+            self.assertEqual(
+                bridge.effective_state(0)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assertEqual(
+                bridge.effective_state(1)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assertEqual(bridge.connection_count, 1)
+        finally:
+            pad.close()
+
+    def test_act_pair_neutral_slot_requires_no_evidence(self):
+        bridge = self.make_bridge(slot1_status=0)
+        pad = pad_module.Pad(self.socket_path, dual=True)
+        try:
+            result = pad.act_pair(
+                {"buttons": "", "hold_ms": 40},
+                {"buttons": "A", "hold_ms": 40},
+            )
+            self.assertTrue(result["ok"], result.get("error"))
+            first, second = result["first"], result["second"]
+            self.assertTrue(first["ok"])
+            self.assertTrue(second["ok"])
+            self.assertFalse(first["driver_read"]["press"])
+            self.assertFalse(first["driver_read"]["release"])
+            self.assertIsNone(first["press_packet"])
+            self.assertIsNone(first["release_packet"])
+            self.assertIsNotNone(first["press"]["ack_packet"])
+            self.assertIsNotNone(first["release"]["ack_packet"])
+            self.assertFalse(first["press"]["changed"])
+            self.assertFalse(first["release"]["changed"])
+            self.assertTrue(second["driver_read"]["press"])
+            self.assertTrue(second["driver_read"]["release"])
+            self.assertEqual(
+                bridge.effective_state(0)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assertEqual(
+                bridge.effective_state(1)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assert_json_result(result)
+        finally:
+            pad.close()
+
+    def test_act_pair_defaults_shared_hold_to_220ms(self):
+        bridge = self.make_bridge(slot1_status=0)
+        pad = pad_module.Pad(self.socket_path, dual=True)
+        try:
+            result = pad.act_pair(
+                {"buttons": "A"}, {"buttons": "B"}
+            )
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertGreaterEqual(result["hold_elapsed_ms"], 215.0)
+            states = self.state_requests(bridge)
+            self.assertEqual(
+                [state["hold_ms"] for state in states], [220, 220, 0, 0]
+            )
+            self.assertEqual(result["first"]["request"]["hold_ms"], 220)
+            self.assertEqual(result["second"]["request"]["hold_ms"], 220)
+            self.assert_json_result(result)
+        finally:
+            pad.close()
+
+    def test_act_pair_validation_happens_before_any_io(self):
+        bridge = self.make_bridge(slot1_status=0)
+        pad = pad_module.Pad(self.socket_path, dual=True)
+        try:
+            before = len(bridge.snapshot_requests())
+            valid = {"buttons": "A", "hold_ms": 40}
+            invalid_pairs = [
+                (None, valid),
+                (valid, []),
+                ("A", valid),
+                ({"buttons": "Start,B", "hold_ms": 40}, valid),
+                (valid, {"buttons": "Guide", "hold_ms": 40}),
+                (valid, {"buttons": "Unknown", "hold_ms": 40}),
+                ({"buttons": "A", "hold_ms": 40, "player": 0}, valid),
+                (valid, {"buttons": "A", "hold_ms": 40, "extra": 1}),
+                (
+                    {"buttons": "A", "hold_ms": 40},
+                    {"buttons": "B", "hold_ms": 80},
+                ),
+                (
+                    {"buttons": "A", "hold_ms": 40},
+                    {"buttons": "B"},
+                ),
+                ({"buttons": "A", "hold_ms": True}, valid),
+                ({"buttons": "A", "hold_ms": 39}, valid),
+                ({"buttons": "A", "hold_ms": 3001}, valid),
+                (
+                    {"buttons": "A", "hold_ms": 40, "lx": float("nan")},
+                    valid,
+                ),
+                (
+                    valid,
+                    {"buttons": "A", "hold_ms": 40, "rt": float("inf")},
+                ),
+                (valid, {"buttons": "A", "hold_ms": 40, "lt": True}),
+                (valid, {"buttons": "A", "hold_ms": 40, "ly": 1.5}),
+            ]
+            for first, second in invalid_pairs:
+                with self.subTest(first=first, second=second):
+                    result = pad.act_pair(first, second)
+                    self.assertFalse(result["ok"])
+                    self.assertIsNotNone(result["error"])
+                    self.assertFalse(result["first"]["ok"])
+                    self.assertFalse(result["second"]["ok"])
+                    self.assertEqual(
+                        result["first"]["stage"], "validation"
+                    )
+                    self.assertEqual(
+                        result["second"]["stage"], "validation"
+                    )
+                    self.assert_no_driver_read(result["first"])
+                    self.assert_no_driver_read(result["second"])
+                    self.assert_json_result(result)
+            self.assertEqual(len(bridge.snapshot_requests()), before)
+            self.assertEqual(
+                bridge.effective_state(0)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assertEqual(
+                bridge.effective_state(1)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+        finally:
+            pad.close()
+
+    def test_act_pair_on_single_pad_is_rejected_without_io(self):
+        bridge = self.make_bridge()
+        pad = pad_module.Pad(self.socket_path)
+        try:
+            before = len(bridge.snapshot_requests())
+            result = pad.act_pair(
+                {"buttons": "A", "hold_ms": 40},
+                {"buttons": "B", "hold_ms": 40},
+            )
+            self.assertFalse(result["ok"])
+            self.assertIn("dual", result["error"])
+            self.assertEqual(len(bridge.snapshot_requests()), before)
+            self.assert_json_result(result)
+        finally:
+            pad.close()
+
+    def test_act_pair_press_and_release_require_packets_after_acks(self):
+        bridge = self.make_bridge(slot1_status=0, driver_polls=False)
+        pad = pad_module.Pad(
+            self.socket_path,
+            dual=True,
+            poll_interval=0.002,
+            read_timeout=0.5,
+            command_timeout=0.5,
+        )
+        phase = {
+            "command": {0: None, 1: None},
+            "press_read": {0: False, 1: False},
+            "release_read": {0: False, 1: False},
+        }
+
+        def before_process(request):
+            player = request["player"]
+            if request["command"] == CMD_SET_STATE:
+                phase["command"][player] = (
+                    "press" if request["buttons"] else "release"
+                )
+                if phase["command"][player] == "press":
+                    bridge.driver_read(player=player)
+            elif request["command"] == CMD_PING:
+                if (
+                    phase["command"][player] == "press"
+                    and not phase["press_read"][player]
+                ):
+                    phase["press_read"][player] = True
+                    bridge.driver_read(player=player)
+                elif (
+                    phase["command"][player] == "release"
+                    and not phase["release_read"][player]
+                ):
+                    phase["release_read"][player] = True
+                    bridge.driver_read(player=player)
+
+        bridge.before_process = before_process
+        try:
+            result = pad.act_pair(
+                {"buttons": "A", "hold_ms": 40},
+                {"buttons": "B", "hold_ms": 40},
+            )
+            self.assertTrue(result["ok"], result.get("error"))
+            for key, mask in (("first", 0x1000), ("second", 0x2000)):
+                info = result[key]
+                self.assertTrue(info["ok"], info.get("error"))
+                self.assertEqual(info["before_packet"], 0)
+                self.assertEqual(info["press"]["ack_packet"], 1)
+                self.assertEqual(info["press_packet"], 2)
+                self.assertEqual(info["release"]["ack_packet"], 2)
+                self.assertEqual(info["release_packet"], 3)
+                self.assertEqual(info["packet"], 3)
+                self.assertTrue(info["driver_read"]["press"])
+                self.assertTrue(info["driver_read"]["release"])
+                self.assertTrue(info["press"]["changed"])
+                self.assertTrue(info["release"]["changed"])
+                self.assertEqual(info["request"]["button_mask"], mask)
+            self.assert_json_result(result)
+        finally:
+            pad.close()
+
+    def test_act_pair_stale_neutral_reads_are_not_evidence(self):
+        bridge = self.make_bridge(slot1_status=0, driver_polls=False)
+        pad = pad_module.Pad(
+            self.socket_path,
+            dual=True,
+            poll_interval=0.002,
+            read_timeout=0.04,
+            command_timeout=0.5,
+        )
+
+        def before_process(request):
+            if request["command"] == CMD_SET_STATE and request["buttons"]:
+                bridge.driver_read(player=request["player"])
+
+        bridge.before_process = before_process
+        try:
+            result = pad.act_pair(
+                {"buttons": "A", "hold_ms": 40},
+                {"buttons": "B", "hold_ms": 40},
+            )
+            self.assertFalse(result["ok"])
+            self.assertIsNotNone(result["error"])
+            for key in ("first", "second"):
+                info = result[key]
+                self.assertFalse(info["ok"])
+                self.assertTrue(info["timed_out"])
+                self.assert_no_driver_read(info)
+                self.assertEqual(info["before_packet"], 0)
+                self.assertEqual(info["press"]["ack_packet"], 1)
+                self.assertEqual(info["release"]["ack_packet"], 1)
+                self.assertEqual(info["packet"], 1)
+                self.assertIn("timed out", info["error"])
+            states = self.state_requests(bridge)
+            self.assertEqual(
+                [state["player"] for state in states], [0, 1, 0, 1]
+            )
+            self.assertEqual(
+                [state["buttons"] for state in states],
+                [0x1000, 0x2000, 0, 0],
+            )
+            self.assertEqual(
+                bridge.effective_state(0)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assertEqual(
+                bridge.effective_state(1)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assert_json_result(result)
+        finally:
+            pad.close()
+
+    def test_first_press_failure_skips_second_press(self):
+        bridge = self.make_bridge(slot1_status=0, fail_press_player=0)
+        with pad_module.Pad(self.socket_path, dual=True) as pad:
+            result = pad.act_pair({"buttons": "A"}, {"buttons": "B"})
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["second"]["ok"])
+            self.assertEqual([s["buttons"] for s in self.state_requests(bridge)],
+                             [0x1000, 0, 0])
+
+    def test_act_pair_partial_press_error_neutralizes_both(self):
+        bridge = self.make_bridge(slot1_status=0, fail_press_player=1)
+        pad = pad_module.Pad(
+            self.socket_path,
+            dual=True,
+            poll_interval=0.002,
+            read_timeout=0.5,
+            command_timeout=0.5,
+        )
+        try:
+            result = pad.act_pair(
+                {"buttons": "A", "hold_ms": 40},
+                {"buttons": "B", "hold_ms": 40},
+            )
+            self.assertFalse(result["ok"])
+            self.assertIsNotNone(result["error"])
+            self.assertIn("player 1", result["error"])
+            self.assertTrue(
+                result["first"]["ok"], result["first"].get("error")
+            )
+            self.assertFalse(result["second"]["ok"])
+            self.assertEqual(result["second"]["stage"], "press")
+            self.assertIn("bridge status", result["second"]["error"])
+            self.assertIsNotNone(result["second"]["press"]["error"])
+            states = self.state_requests(bridge)
+            self.assertEqual(
+                [state["player"] for state in states], [0, 1, 0, 1]
+            )
+            self.assertEqual(
+                [state["buttons"] for state in states],
+                [0x1000, 0x2000, 0, 0],
+            )
+            self.assertEqual(
+                bridge.effective_state(0)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assertEqual(
+                bridge.effective_state(1)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assertEqual(bridge.connection_count, 1)
+            self.assert_json_result(result)
+        finally:
+            pad.close()
+
+    def test_act_pair_partial_timeout_neutralizes_both_and_keeps_evidence_independent(self):
+        bridge = self.make_bridge(slot1_status=0, driver_polls=False)
+        pad = pad_module.Pad(
+            self.socket_path,
+            dual=True,
+            poll_interval=0.002,
+            read_timeout=0.04,
+            command_timeout=0.5,
+        )
+        phase = {
+            "command": {0: None, 1: None},
+            "press_read": False,
+            "release_read": False,
+        }
+
+        def before_process(request):
+            player = request["player"]
+            if request["command"] == CMD_SET_STATE:
+                phase["command"][player] = (
+                    "press" if request["buttons"] else "release"
+                )
+            elif request["command"] == CMD_PING and player == 0:
+                if phase["command"][0] == "press" and not phase["press_read"]:
+                    phase["press_read"] = True
+                    bridge.driver_read(player=0)
+                elif (
+                    phase["command"][0] == "release"
+                    and not phase["release_read"]
+                ):
+                    phase["release_read"] = True
+                    bridge.driver_read(player=0)
+
+        bridge.before_process = before_process
+        try:
+            result = pad.act_pair(
+                {"buttons": "A", "hold_ms": 40},
+                {"buttons": "B", "hold_ms": 40},
+            )
+            self.assertFalse(result["ok"])
+            self.assertIn("player 1", result["error"])
+            first, second = result["first"], result["second"]
+            self.assertTrue(first["ok"], first.get("error"))
+            self.assertTrue(first["driver_read"]["press"])
+            self.assertTrue(first["driver_read"]["release"])
+            self.assertFalse(second["ok"])
+            self.assertTrue(second["timed_out"])
+            self.assertFalse(second["driver_read"]["press"])
+            self.assertFalse(second["driver_read"]["release"])
+            self.assertIn("timed out", second["error"])
+            states = self.state_requests(bridge)
+            self.assertEqual(
+                [state["player"] for state in states], [0, 1, 0, 1]
+            )
+            self.assertEqual(
+                [state["buttons"] for state in states],
+                [0x1000, 0x2000, 0, 0],
+            )
+            self.assertEqual(
+                bridge.effective_state(0)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assertEqual(
+                bridge.effective_state(1)[0], (0, 0, 0, 0, 0, 0, 0)
+            )
+            self.assert_json_result(result)
+        finally:
+            pad.close()
+
+    def test_act_pair_per_slot_ttl_expiry_and_neutral_read_evidence(self):
+        bridge = self.make_bridge(slot1_status=0, driver_polls=False)
+        pad = pad_module.Pad(
+            self.socket_path,
+            dual=True,
+            poll_interval=0.002,
+            read_timeout=0.5,
+            command_timeout=0.5,
+        )
+        phase = {
+            "command": {0: None, 1: None},
+            "press_read": {0: False, 1: False},
+            "slot1_still_held": None,
+        }
+
+        def before_process(request):
+            player = request["player"]
+            if request["command"] == CMD_SET_STATE:
+                phase["command"][player] = (
+                    "press" if request["buttons"] else "release"
+                )
+                if not request["buttons"] and player == 0:
+                    # Force different TTL boundaries without relying on a
+                    # scheduler waking within a few milliseconds.
+                    with bridge.lock:
+                        bridge._slots[0]["expires_at"] = 0.0
+                        bridge._slots[1]["expires_at"] = time.monotonic() + 1.0
+                    phase["slot1_still_held"] = (
+                        bridge.effective_state(1)[0][0]
+                    )
+                    bridge.driver_read(player=0)
+                elif not request["buttons"] and player == 1:
+                    with bridge.lock:
+                        bridge._slots[1]["expires_at"] = 0.0
+                    bridge.driver_read(player=1)
+            elif (
+                request["command"] == CMD_PING
+                and phase["command"][player] == "press"
+                and not phase["press_read"][player]
+            ):
+                phase["press_read"][player] = True
+                bridge.driver_read(player=player)
+
+        bridge.before_process = before_process
+        try:
+            result = pad.act_pair(
+                {"buttons": "A", "hold_ms": 100},
+                {"buttons": "B", "hold_ms": 100},
+            )
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertEqual(phase["slot1_still_held"], 0x2000)
+            for key in ("first", "second"):
+                info = result[key]
+                self.assertEqual(info["before_packet"], 0)
+                self.assertEqual(info["press"]["ack_packet"], 0)
+                self.assertEqual(info["press_packet"], 1)
+                self.assertEqual(info["release"]["ack_packet"], 2)
+                self.assertEqual(info["release_packet"], 2)
+                self.assertTrue(info["driver_read"]["press"])
+                self.assertTrue(info["driver_read"]["release"])
+                self.assertTrue(info["press"]["changed"])
+                self.assertTrue(info["release"]["changed"])
+            self.assert_json_result(result)
         finally:
             pad.close()
 

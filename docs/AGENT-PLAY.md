@@ -35,7 +35,9 @@ for the commands below. Read the JSON line on stdout, check `ok` and copy
 `session_id`. Preflight diagnostics go to stderr. The supervisor accepts
 30–900 seconds and reserves the final eight seconds for shutdown. A lock
 prevents concurrent supervised launches. Each run gets a separate app copy,
-HOME, save and cache directories, and a private socket. Only pad 0 is exposed.
+HOME, save and cache directories, and a private socket. By default only pad 0 is exposed. Both supervised modes disable keyboard
+play for the entire session. Releasing the pads cannot change that routing.
+For keyboard play, close the supervised session and use normal play.
 
 ```sh
 id='replace-with-session_id'
@@ -128,6 +130,71 @@ Positions in feet round to two decimals unless you pass
 unchanged sequence with `--after` returns a failure immediately. Never
 reuse the last known position on failure. The data can include off-camera
 players. See [scope and limits](AGENT-PITCH-STATE.md) before comparing agents.
+
+## Two virtual controllers
+
+In a separate authorized session with the telemetry build, run the offline
+checks and start with both virtual slots enabled.
+
+```sh
+python3 scripts/restreet.py start --seconds 600 --app "$app" --dual --telemetry
+```
+
+One supervisor owns both slots through one connection. Do not start another
+bridge client. Confirm `dual: true` in status. Navigate with pad 0 to
+five-a-side. When the Select Sides screen shows red on the left and blue
+in the middle, send one right pulse from player 1.
+
+```sh
+python3 scripts/restreet.py act --session "$id" --player 1 --buttons DPadRight --hold-ms 180
+```
+
+Observe a fresh frame. Verify red on the left and blue on the right, then
+advance with pad 0. At the two league selectors check both highlights.
+If both are on the desired league, one paired command can select both.
+
+```sh
+python3 scripts/restreet.py pair --session "$id" \
+  --first '{"buttons":"A","hold_ms":165}' --second '{"buttons":"A","hold_ms":165}'
+```
+
+Inspect the next screen before another command. Holds must be equal.
+The two state changes go out sequentially before the shared hold. They
+can land on different game polls. The supervisor logs one request with
+separate packet evidence for each slot. Both release to neutral.
+
+### Local play loop
+
+This is a **rule-based baseline**. First confirm pad 0 on team 0, pad 1
+on team 1, the attacking direction, and both selected players in active
+play on Adidas Z5. At kickoff use the pad of the observed starting side.
+When team 0 attacks right, the following example runs for up to five
+seconds. Do not run other controllers concurrently.
+
+```sh
+python3 scripts/restreet-duel.py --session "$id" --confirmed-play --home-attack right --seconds 5
+```
+
+Each cycle reads one fresh pitch sample, evaluates both sides, and sends
+one pair. It targets five decisions per second for 1–15 seconds. Players
+chase the ball, steer toward goal when close and can request a shot.
+Check the camera and use `--flip-z` only if positive Z maps down. Goal
+locations and proximity are assumptions. The loop stops on missing,
+stale, paused or ambiguous state. Check the reason and a fresh frame.
+An accepted command alone cannot establish movement or a shot.
+
+After stopping the game, inspect the last 1,024 samples at most.
+
+```sh
+python3 scripts/restreet-tempo.py --team 0 --ring "build/macos/logs/agent-play/$id/pitch.bin"
+```
+
+This counts stationary intervals when both ball and selected player move
+at most one foot per second on the ground plane, the player is within
+four feet of the ball and the candidate agrees. It cannot identify intent
+or prove possession. The ring can wrap. The compact performance stream
+omits positions and cannot replace full samples. See the
+[experiment plan](AGENT-EXPERIMENT.md) for comparisons.
 
 ## Verify a kickoff pass
 

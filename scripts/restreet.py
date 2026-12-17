@@ -43,6 +43,8 @@ def build_parser():
     start.add_argument("--perf-diag", action="store_true", help="collect runtime and presentation timing")
     start.add_argument("--telemetry", action="store_true", default=False,
                        help="enable guest pitch telemetry in the session directory")
+    start.add_argument("--dual", action="store_true", default=False,
+                       help="enable both virtual pads (ai-ai) instead of agent-cpu")
 
     pitch_read = subparsers.add_parser("pitch", help="read one fresh pitch telemetry sample")
     pitch_read.add_argument("--session", required=True)
@@ -63,6 +65,7 @@ def build_parser():
 
     act = subparsers.add_parser("act", help="send one bounded virtual-pad action")
     act.add_argument("--session", required=True)
+    act.add_argument("--player", type=int, choices=(0, 1), default=0)
     act.add_argument("--buttons", default="")
     act.add_argument("--hold-ms", type=int, default=220)
     act.add_argument("--lx", type=float, default=0.0)
@@ -71,6 +74,14 @@ def build_parser():
     act.add_argument("--ry", type=float, default=0.0)
     act.add_argument("--lt", type=float, default=0.0)
     act.add_argument("--rt", type=float, default=0.0)
+
+    pair = subparsers.add_parser(
+        "pair", help="send two bounded virtual-pad actions in a dual session")
+    pair.add_argument("--session", required=True)
+    pair.add_argument("--first", required=True,
+                      help='JSON action object for player 0, e.g. {"buttons":"A","hold_ms":180}')
+    pair.add_argument("--second", required=True,
+                      help='JSON action object for player 1, e.g. {"lx":0.9,"hold_ms":180}')
 
     stop = subparsers.add_parser("stop", help="ask the supervisor to stop gracefully")
     stop.add_argument("--session", required=True)
@@ -82,7 +93,8 @@ def build_parser():
 
 def command_start(args):
     return S.start_session(args.seconds, app=args.app, preset=args.preset,
-                           telemetry=args.telemetry, perf_diag=args.perf_diag)
+                           telemetry=args.telemetry, perf_diag=args.perf_diag,
+                           dual=args.dual)
 
 
 def command_pitch(args):
@@ -144,6 +156,7 @@ def command_capture(args):
 
 def command_act(args):
     session_id = S.validate_session_id(args.session)
+    player = S.validate_player(args.player)
     fields = S.normalize_action_fields({
         "buttons": args.buttons,
         "hold_ms": args.hold_ms,
@@ -155,10 +168,39 @@ def command_act(args):
         "rt": args.rt,
     })
     _, meta, socket_path = S.control_socket_path(session_id)
+    if player != 0 and meta.get("dual") is not True:
+        raise S.SessionError("player 1 requires a dual session")
     S.require_live_metadata(meta, hold_ms=fields["hold_ms"])
     timeout = max(5.0, fields["hold_ms"] / 1000.0 + 10.0)
     response = S.send_control_request(
-        socket_path, {"cmd": "act", **fields}, timeout=timeout)
+        socket_path, {"cmd": "act", "player": player, **fields}, timeout=timeout)
+    emit(response)
+    return 0 if response.get("ok") is True else 1
+
+
+def _parse_pair_action(text, name):
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise S.SessionError(f"{name} must be a JSON object") from exc
+    if not isinstance(payload, dict):
+        raise S.SessionError(f"{name} must be a JSON object")
+    return payload
+
+
+def command_pair(args):
+    session_id = S.validate_session_id(args.session)
+    first_raw = _parse_pair_action(args.first, "first")
+    second_raw = _parse_pair_action(args.second, "second")
+    first, second = S.normalize_pair_fields(first_raw, second_raw)
+    _, meta, socket_path = S.control_socket_path(session_id)
+    if meta.get("dual") is not True:
+        raise S.SessionError("pair requires a dual session")
+    S.require_live_metadata(meta, hold_ms=first["hold_ms"])
+    timeout = max(5.0, first["hold_ms"] / 1000.0 + 10.0)
+    response = S.send_control_request(
+        socket_path, {"cmd": "pair", "first": first, "second": second},
+        timeout=timeout)
     emit(response)
     return 0 if response.get("ok") is True else 1
 
@@ -184,6 +226,7 @@ def _ended_status(session_id, meta, result):
         "state": "exited",
         "preset": meta.get("preset"),
         "seconds": meta.get("seconds"),
+        "dual": meta.get("dual") is True,
         "exit_code": result.get("exit_code") if isinstance(result, dict) else None,
         "forced_stop": result.get("forced_stop") if isinstance(result, dict) else None,
         "stop_reason": result.get("stop_reason") if isinstance(result, dict) else None,
@@ -231,6 +274,7 @@ def main(argv=None):
         "observe": command_observe,
         "capture": command_capture,
         "act": command_act,
+        "pair": command_pair,
         "stop": command_stop,
         "status": command_status,
     }

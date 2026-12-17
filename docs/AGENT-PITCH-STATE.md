@@ -1,6 +1,6 @@
 # Playing from coordinates
 
-The [live CLI](AGENT-PLAY.md) can drive one pad and read the game's own frames.
+The [live CLI](AGENT-PLAY.md) can drive one or two virtual pads and read the game's own frames.
 The optional [telemetry build](BUILDING-MACOS.md#experimental-pitch-telemetry)
 also reads numerical state from the simulation. It is a privileged observation
 track. A player outside the camera view can appear in the list. Keep results

@@ -3,9 +3,10 @@
 
 Python 3.9 standard library only. The wire protocol and BridgeConnection are
 loaded from scripts/gamepad-macos.py with runpy so the raw client stays in one
-place. A Pad owns one persistent AF_UNIX connection, verifies that slot 1 is
-rejected (agent-cpu isolation), and always follows an action with an explicit
-neutral state, even on timeout or error.
+place. A Pad owns one persistent AF_UNIX connection. Single-pad mode verifies
+that slot 1 is rejected (agent-cpu isolation); dual mode requires both slots 0
+and 1 on the same bridge. Every action always follows with an explicit neutral
+state, even on timeout or error.
 """
 
 import math
@@ -39,6 +40,18 @@ STICK_MAX = 1.0
 TRIGGER_MIN = 0.0
 TRIGGER_MAX = 1.0
 _PLAYER = 0
+_PLAYERS = (0, 1)
+_ACTION_FIELDS = ("buttons", "hold_ms", "lx", "ly", "rx", "ry", "lt", "rt")
+_ACTION_DEFAULTS = {
+    "buttons": "Start",
+    "hold_ms": 220,
+    "lx": 0.0,
+    "ly": 0.0,
+    "rx": 0.0,
+    "ry": 0.0,
+    "lt": 0.0,
+    "rt": 0.0,
+}
 _GUIDE_BIT = BUTTONS["guide"]
 _START_BIT = BUTTONS["start"]
 _B_BIT = BUTTONS["b"]
@@ -60,6 +73,10 @@ class _BridgeError(Exception):
 
 def _status_name(status):
     return STATUS_NAMES.get(status, "unknown({})".format(status))
+
+
+def _neutral_request(player):
+    return build_request(COMMAND_SET_STATE, player)
 
 
 def _finite_number(name, value):
@@ -146,12 +163,45 @@ def _validate_action(buttons, hold_ms, lx, ly, rx, ry, lt, rt):
     }
 
 
+def _validate_player(player, dual):
+    if isinstance(player, bool) or not isinstance(player, int):
+        raise ValueError("player must be an integer slot")
+    if player not in _PLAYERS:
+        raise ValueError("unknown player slot: {}".format(player))
+    if player == 1 and not dual:
+        raise ValueError("player 1 is not allowed on a single-slot pad")
+    return player
+
+
+def _validate_action_dict(action, label):
+    if not isinstance(action, dict):
+        raise ValueError("{} action must be a dictionary".format(label))
+    for key in action:
+        if key not in _ACTION_DEFAULTS:
+            raise ValueError(
+                "{} action has unknown field: {}".format(label, key)
+            )
+    values = dict(_ACTION_DEFAULTS)
+    values.update(action)
+    return _validate_action(
+        values["buttons"],
+        values["hold_ms"],
+        values["lx"],
+        values["ly"],
+        values["rx"],
+        values["ry"],
+        values["lt"],
+        values["rt"],
+    )
+
+
 class Pad:
-    """One persistent agent-cpu virtual-pad client with bounded actions."""
+    """One persistent virtual-pad client with bounded actions."""
 
     def __init__(
         self,
         socket_path,
+        dual=False,
         *,
         poll_interval=0.01,
         read_timeout=1.0,
@@ -160,14 +210,17 @@ class Pad:
         path = os.fspath(socket_path)
         if not isinstance(path, str) or not os.path.isabs(path):
             raise ValueError("socket_path must be an absolute path")
+        if not isinstance(dual, bool):
+            raise ValueError("dual must be a boolean")
         self.socket_path = path
+        self.dual = dual
         self.poll_interval = _positive_finite("poll_interval", poll_interval)
         self.read_timeout = _positive_finite("read_timeout", read_timeout)
         self.command_timeout = _positive_finite("command_timeout", command_timeout)
         self._connection = None
         self._closed = False
-        self._packet = None
-        self._may_be_held = False
+        self._packets = {0: None, 1: None}
+        self._may_be_held = {0: False, 1: False}
         self._slot_1_rejected = False
 
         connection = BridgeConnection(path)
@@ -175,7 +228,7 @@ class Pad:
             if hasattr(connection, "_sock"):
                 connection._sock.settimeout(self.command_timeout)
             self._connection = connection
-            self._packet = self._verify_isolation(connection)
+            self._packets = self._verify_connection(connection)
         except BaseException:
             self._connection = None
             self._closed = True
@@ -192,7 +245,43 @@ class Pad:
         self.close()
         return False
 
-    def _verify_isolation(self, connection):
+    def _verify_connection(self, connection):
+        if self.dual:
+            packets = {}
+            for player in _PLAYERS:
+                try:
+                    status, response_player, buttons, packet = connection.command(
+                        build_request(COMMAND_PING, player)
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        "dual slot {} probe failed: {}".format(player, exc)
+                    ) from exc
+                if status != 0 or response_player != player:
+                    raise RuntimeError(
+                        "dual pad requires slots 0 and 1 bridged: slot {} probe "
+                        "returned status={} player={}".format(
+                            player, _status_name(status), response_player
+                        )
+                    )
+                if buttons:
+                    try:
+                        status, response_player, buttons, packet = (
+                            connection.command(_neutral_request(player))
+                        )
+                    except Exception as exc:
+                        raise RuntimeError(
+                            "could not clear held buttons on slot {}: {}".format(
+                                player, exc
+                            )
+                        ) from exc
+                    if status != 0 or response_player != player or buttons != 0:
+                        raise RuntimeError(
+                            "could not clear held buttons on slot {}".format(player)
+                        )
+                packets[player] = packet
+            return packets
+
         try:
             status, player, buttons, packet = connection.command(
                 build_request(COMMAND_PING, 1)
@@ -224,8 +313,7 @@ class Pad:
         if buttons:
             try:
                 status, player, buttons, packet = connection.command(
-                    build_request(COMMAND_SET_STATE, _PLAYER,
-                                  0, 0, 0, 0, 0, 0, 0, 0)
+                    _neutral_request(_PLAYER)
                 )
             except Exception as exc:
                 raise RuntimeError(
@@ -233,12 +321,12 @@ class Pad:
                 ) from exc
             if status != 0 or player != _PLAYER or buttons != 0:
                 raise RuntimeError("could not clear held buttons on slot 0")
-        return packet
+        return {0: packet}
 
     def _drop_connection(self):
         connection = self._connection
         self._connection = None
-        self._may_be_held = False
+        self._may_be_held = {0: False, 1: False}
         if connection is not None:
             try:
                 connection.close()
@@ -262,17 +350,19 @@ class Pad:
             self._drop_connection()
             raise PadConnectionError("bridge protocol error: {}".format(exc))
 
-    def _check_response(self, response, context, expected_buttons=None):
-        status, player, buttons, packet = response
+    def _check_response(
+        self, response, context, expected_buttons=None, player=_PLAYER
+    ):
+        status, response_player, buttons, packet = response
         if status != 0:
             raise _BridgeError(
                 "{}: bridge status {} ({})".format(
                     context, _status_name(status), status
                 )
             )
-        if player != _PLAYER:
+        if response_player != player:
             raise _BridgeError(
-                "{}: unexpected player {}".format(context, player)
+                "{}: unexpected player {}".format(context, response_player)
             )
         if expected_buttons is not None and buttons != expected_buttons:
             raise _BridgeError(
@@ -282,20 +372,51 @@ class Pad:
             )
         return buttons, packet
 
-    def _poll(self, predicate, deadline, context):
-        while True:
-            response = self._send(build_request(COMMAND_PING, _PLAYER))
-            buttons, packet = self._check_response(
-                response, context + " ping"
-            )
-            if predicate(buttons, packet):
-                return buttons, packet
+    def _poll_players(self, predicates, deadline, context):
+        observed = {}
+        errors = {}
+        pending = list(predicates)
+        first_round = True
+        while pending:
+            if not first_round and time.monotonic() >= deadline:
+                break
+            first_round = False
+            for player in list(pending):
+                try:
+                    response = self._send(build_request(COMMAND_PING, player))
+                    buttons, packet = self._check_response(
+                        response, context + " ping", player=player
+                    )
+                    if predicates[player](buttons, packet):
+                        observed[player] = (buttons, packet)
+                        pending.remove(player)
+                except (PadConnectionError, _BridgeError) as exc:
+                    errors[player] = exc
+                    pending.remove(player)
+                    if isinstance(exc, PadConnectionError):
+                        for rest in pending:
+                            errors[rest] = exc
+                        pending.clear()
+                        break
+            if not pending:
+                break
             now = time.monotonic()
             if now >= deadline:
-                raise _ActionTimeout(
-                    "{} timed out waiting for driver read".format(context)
-                )
+                break
             time.sleep(min(self.poll_interval, max(0.0, deadline - now)))
+        for player in pending:
+            errors[player] = _ActionTimeout(
+                "{} timed out waiting for driver read".format(context)
+            )
+        return observed, errors
+
+    def _poll(self, predicate, deadline, context, player=_PLAYER):
+        observed, errors = self._poll_players(
+            {player: predicate}, deadline, context
+        )
+        if player in errors:
+            raise errors[player]
+        return observed[player]
 
     def _stage_info(self, with_faults=False):
         info = {
@@ -311,7 +432,7 @@ class Pad:
             info["disconnected"] = False
         return info
 
-    def _empty_result(self, spec=None, before_packet=None):
+    def _empty_result(self, spec=None, before_packet=None, player=None):
         request = None
         if spec is not None:
             request = {
@@ -328,8 +449,9 @@ class Pad:
             }
         return {
             "ok": False,
+            "player": player,
             "slot_1_rejected": self._slot_1_rejected,
-            "packet": self._packet,
+            "packet": self._packets.get(player) if player in _PLAYERS else None,
             "before_packet": before_packet,
             "press_packet": None,
             "release_packet": None,
@@ -344,71 +466,368 @@ class Pad:
             "disconnected": False,
         }
 
-    def _failure(self, error, stage, timed_out=False, disconnected=False):
-        result = self._empty_result()
+    def _failure(
+        self, error, stage, timed_out=False, disconnected=False, player=None
+    ):
+        result = self._empty_result(player=player)
         result["error"] = str(error)
         result["stage"] = stage
         result["timed_out"] = bool(timed_out)
         result["disconnected"] = bool(disconnected)
         return result
 
-    def _neutralize(self, before_packet, press_packet, expect_change):
-        started = time.monotonic()
-        info = self._stage_info(with_faults=True)
-        if self._connection is None:
-            info["error"] = "bridge connection is not available"
-            return info
-        try:
-            response = self._send(
-                build_request(COMMAND_SET_STATE, _PLAYER,
-                              0, 0, 0, 0, 0, 0, 0, 0)
-            )
-            buttons, ack_packet = self._check_response(
-                response, "release", expected_buttons=0
-            )
-            self._may_be_held = False
-            info["ack_packet"] = ack_packet
-            self._packet = ack_packet
+    def _record_failure(
+        self,
+        result,
+        stage,
+        error,
+        timed_out=False,
+        disconnected=False,
+        press_stage=False,
+    ):
+        message = str(error)
+        result["error"] = message
+        result["stage"] = stage
+        result["timed_out"] = bool(timed_out)
+        result["disconnected"] = bool(disconnected)
+        if press_stage:
+            result["press"]["error"] = message
 
-            if expect_change:
+    def _neutralize_many(self, targets):
+        started = time.monotonic()
+        infos = {
+            player: self._stage_info(with_faults=True)
+            for player in targets
+        }
+        acks = {}
+        if self._connection is None:
+            for player in targets:
+                infos[player]["error"] = "bridge connection is not available"
+            elapsed = round((time.monotonic() - started) * 1000.0, 3)
+            for info in infos.values():
+                info["elapsed_ms"] = elapsed
+            return infos
+        try:
+            for player in targets:
+                info = infos[player]
+                try:
+                    response = self._send(_neutral_request(player))
+                    _buttons, ack_packet = self._check_response(
+                        response, "release", expected_buttons=0, player=player
+                    )
+                    self._may_be_held[player] = False
+                    info["ack_packet"] = ack_packet
+                    self._packets[player] = ack_packet
+                    acks[player] = ack_packet
+                except PadConnectionError as exc:
+                    info["error"] = str(exc)
+                    info["disconnected"] = True
+                    if exc.timed_out:
+                        info["timed_out"] = True
+                except _ActionTimeout as exc:
+                    info["error"] = str(exc)
+                    info["timed_out"] = True
+                except _BridgeError as exc:
+                    info["error"] = str(exc)
+                except Exception as exc:
+                    info["error"] = "{}: {}".format(type(exc).__name__, exc)
+
+            predicates = {}
+            for player, target in targets.items():
+                if not target["expect_change"] or player not in acks:
+                    continue
                 baseline = (
-                    press_packet if press_packet is not None else ack_packet
+                    target["press_packet"]
+                    if target["press_packet"] is not None
+                    else acks[player]
                 )
 
-                def released(buttons_seen, packet):
-                    if buttons_seen != 0:
+                def make_released(baseline=baseline):
+                    def released(buttons_seen, packet):
+                        if buttons_seen != 0:
+                            raise _BridgeError(
+                                "release: effective buttons 0x{:04x}".format(
+                                    buttons_seen
+                                )
+                            )
+                        return packet != baseline
+
+                    return released
+
+                predicates[player] = make_released()
+            if predicates:
+                deadline = time.monotonic() + self.read_timeout
+                observed, errors = self._poll_players(
+                    predicates, deadline, "release"
+                )
+                for player, (_buttons, observed_packet) in observed.items():
+                    info = infos[player]
+                    info["packet"] = observed_packet
+                    info["driver_read"] = True
+                    info["changed"] = True
+                    self._packets[player] = observed_packet
+                for player, exc in errors.items():
+                    info = infos[player]
+                    info["error"] = str(exc)
+                    if (
+                        isinstance(exc, _ActionTimeout)
+                        or getattr(exc, "timed_out", False)
+                    ):
+                        info["timed_out"] = True
+                    if isinstance(exc, PadConnectionError):
+                        info["disconnected"] = True
+        finally:
+            elapsed = round((time.monotonic() - started) * 1000.0, 3)
+            for info in infos.values():
+                info["elapsed_ms"] = elapsed
+        return infos
+
+    def _execute(self, entries, hold_ms):
+        results = {
+            player: self._empty_result(spec, player=player)
+            for player, spec in entries
+        }
+        press_ack_ok = {player: False for player, _spec in entries}
+        fatal = None
+        current_stage = "precheck"
+        try:
+            aborted = False
+            for player, _spec in entries:
+                result = results[player]
+                try:
+                    response = self._send(build_request(COMMAND_PING, player))
+                    buttons_now, before_packet = self._check_response(
+                        response, "precheck", player=player
+                    )
+                    if buttons_now != 0:
                         raise _BridgeError(
-                            "release: effective buttons 0x{:04x}".format(
-                                buttons_seen
+                            "precheck: pad is not neutral (buttons 0x{:04x})".format(
+                                buttons_now
                             )
                         )
-                    return packet != baseline
+                    self._packets[player] = before_packet
+                    result["before_packet"] = before_packet
+                except PadConnectionError as exc:
+                    self._record_failure(
+                        result,
+                        "precheck",
+                        exc,
+                        timed_out=exc.timed_out,
+                        disconnected=True,
+                    )
+                    aborted = True
+                except _ActionTimeout as exc:
+                    self._record_failure(result, "precheck", exc, timed_out=True)
+                    aborted = True
+                except _BridgeError as exc:
+                    self._record_failure(result, "precheck", exc)
+                    aborted = True
+                except Exception as exc:
+                    self._record_failure(
+                        result,
+                        "precheck",
+                        "{}: {}".format(type(exc).__name__, exc),
+                    )
+                    aborted = True
 
-                deadline = time.monotonic() + self.read_timeout
-                _buttons, observed_packet = self._poll(
-                    released, deadline, "release"
+            if aborted:
+                for player, _spec in entries:
+                    result = results[player]
+                    if result["error"] is None:
+                        result["error"] = "precheck aborted"
+                        result["stage"] = "precheck"
+            else:
+                current_stage = "press"
+                started = time.monotonic()
+                hold_deadline = started + hold_ms / 1000.0
+                for player, spec in entries:
+                    result = results[player]
+                    if player == 1 and len(entries) == 2 and (
+                        not press_ack_ok[0] or time.monotonic() >= hold_deadline
+                    ):
+                        self._record_failure(
+                            result, "press", "paired press aborted", press_stage=True
+                        )
+                        break
+                    raw = spec["raw"]
+                    request = build_request(
+                        COMMAND_SET_STATE,
+                        player,
+                        spec["mask"],
+                        raw["lt"],
+                        raw["rt"],
+                        raw["lx"],
+                        raw["ly"],
+                        raw["rx"],
+                        raw["ry"],
+                        spec["hold_ms"],
+                    )
+                    self._may_be_held[player] = True
+                    try:
+                        response = self._send(request)
+                        _buttons_acked, ack_packet = self._check_response(
+                            response,
+                            "press",
+                            expected_buttons=spec["mask"],
+                            player=player,
+                        )
+                        press_ack_ok[player] = True
+                        result["press"]["ack_packet"] = ack_packet
+                        self._packets[player] = ack_packet
+                    except PadConnectionError as exc:
+                        self._record_failure(
+                            result,
+                            "press",
+                            exc,
+                            timed_out=exc.timed_out,
+                            disconnected=True,
+                            press_stage=True,
+                        )
+                    except _ActionTimeout as exc:
+                        self._record_failure(
+                            result, "press", exc, timed_out=True, press_stage=True
+                        )
+                    except _BridgeError as exc:
+                        self._record_failure(
+                            result, "press", exc, press_stage=True
+                        )
+                    except Exception as exc:
+                        self._record_failure(
+                            result,
+                            "press",
+                            "{}: {}".format(type(exc).__name__, exc),
+                            press_stage=True,
+                        )
+
+                press_deadline = min(
+                    hold_deadline, time.monotonic() + self.read_timeout
                 )
-                info["packet"] = observed_packet
-                info["driver_read"] = True
-                info["changed"] = True
-                self._packet = observed_packet
-        except PadConnectionError as exc:
-            info["error"] = str(exc)
-            info["disconnected"] = True
-            if exc.timed_out:
-                info["timed_out"] = True
-        except _ActionTimeout as exc:
-            info["error"] = str(exc)
-            info["timed_out"] = True
-        except _BridgeError as exc:
-            info["error"] = str(exc)
-        except Exception as exc:
-            info["error"] = "{}: {}".format(type(exc).__name__, exc)
-        finally:
-            info["elapsed_ms"] = round(
-                (time.monotonic() - started) * 1000.0, 3
-            )
-        return info
+                predicates = {}
+                for player, spec in entries:
+                    if not spec["non_neutral"] or not press_ack_ok[player]:
+                        continue
+                    ack_packet = results[player]["press"]["ack_packet"]
+
+                    def make_press_read(spec=spec, ack_packet=ack_packet):
+                        def press_read(buttons_seen, packet):
+                            if buttons_seen != spec["mask"]:
+                                if (
+                                    buttons_seen == 0
+                                    and time.monotonic() >= hold_deadline
+                                ):
+                                    return False
+                                raise _BridgeError(
+                                    "press: effective buttons 0x{:04x}, expected "
+                                    "0x{:04x}".format(buttons_seen, spec["mask"])
+                                )
+                            return packet != ack_packet
+
+                        return press_read
+
+                    predicates[player] = make_press_read()
+                if predicates:
+                    observed, errors = self._poll_players(
+                        predicates, press_deadline, "press"
+                    )
+                    for player, (_buttons, observed_packet) in observed.items():
+                        result = results[player]
+                        result["press"]["packet"] = observed_packet
+                        result["press"]["driver_read"] = True
+                        result["press"]["changed"] = True
+                        self._packets[player] = observed_packet
+                    for player, exc in errors.items():
+                        result = results[player]
+                        if result["error"] is None:
+                            self._record_failure(
+                                result,
+                                "press",
+                                exc,
+                                timed_out=(
+                                    isinstance(exc, _ActionTimeout)
+                                    or getattr(exc, "timed_out", False)
+                                ),
+                                disconnected=isinstance(exc, PadConnectionError),
+                                press_stage=True,
+                            )
+                now = time.monotonic()
+                for player, _spec in entries:
+                    result = results[player]
+                    if result["stage"] != "press":
+                        result["press"]["elapsed_ms"] = round(
+                            (now - started) * 1000.0, 3
+                        )
+                if all(results[player]["error"] is None for player, _ in entries):
+                    remaining = hold_deadline - time.monotonic()
+                    if remaining > 0:
+                        time.sleep(remaining)
+                    hold_elapsed = round(
+                        (time.monotonic() - started) * 1000.0, 3
+                    )
+                    for player, _spec in entries:
+                        results[player]["hold_elapsed_ms"] = hold_elapsed
+        except BaseException as exc:
+            fatal = exc
+            for player, _spec in entries:
+                result = results[player]
+                if result["error"] is None:
+                    result["error"] = "{}: {}".format(type(exc).__name__, exc)
+                    result["stage"] = current_stage
+                    if current_stage == "press":
+                        result["press"]["error"] = result["error"]
+
+        if self._connection is not None:
+            targets = {
+                player: {
+                    "press_packet": results[player]["press"]["packet"],
+                    "expect_change": bool(
+                        spec["non_neutral"] and press_ack_ok[player]
+                    ),
+                }
+                for player, spec in entries
+            }
+            infos = self._neutralize_many(targets)
+            for player, _spec in entries:
+                results[player]["release"] = infos[player]
+        else:
+            for player, _spec in entries:
+                result = results[player]
+                result["release"]["error"] = (
+                    "bridge connection lost; server clears state on disconnect"
+                )
+                result["disconnected"] = True
+
+        for player, spec in entries:
+            result = results[player]
+            release_info = result["release"]
+            if release_info.get("error") and result["error"] is None:
+                result["error"] = release_info["error"]
+                result["timed_out"] = bool(release_info.get("timed_out"))
+                result["disconnected"] = bool(
+                    release_info.get("disconnected", result["disconnected"])
+                )
+                result["stage"] = "release"
+            result["release_packet"] = release_info["packet"]
+            result["packet"] = self._packets[player]
+            result["press_packet"] = result["press"]["packet"]
+            result["driver_read"] = {
+                "press": bool(result["press"]["driver_read"]),
+                "release": bool(release_info["driver_read"]),
+            }
+            if spec["non_neutral"]:
+                ok = (
+                    result["error"] is None
+                    and result["driver_read"]["press"]
+                    and result["driver_read"]["release"]
+                )
+            else:
+                ok = result["error"] is None
+            if not ok and result["error"] is None:
+                result["error"] = "driver read evidence missing"
+                result["stage"] = result["stage"] or "release"
+            result["ok"] = bool(ok)
+        if fatal is not None:
+            raise fatal
+        return results
 
     def act(
         self,
@@ -420,181 +839,102 @@ class Pad:
         ry=0.0,
         lt=0.0,
         rt=0.0,
+        player=0,
     ):
         """Press one bounded controller state, hold it, then release to neutral."""
         try:
-            spec = _validate_action(buttons, hold_ms, lx, ly, rx, ry, lt, rt)
+            spec = _validate_action(
+                buttons, hold_ms, lx, ly, rx, ry, lt, rt
+            )
+            player = _validate_player(player, self.dual)
         except ValueError as exc:
-            return self._failure(str(exc), "validation")
+            safe_player = (
+                player
+                if isinstance(player, int) and not isinstance(player, bool)
+                else None
+            )
+            return self._failure(str(exc), "validation", player=safe_player)
         if self._closed:
-            return self._failure("pad is closed", "closed")
+            return self._failure("pad is closed", "closed", player=player)
         if self._connection is None:
             return self._failure(
                 "bridge connection is not available",
                 "connection",
                 disconnected=True,
+                player=player,
             )
+        return self._execute([(player, spec)], spec["hold_ms"])[player]
 
-        result = self._empty_result(spec)
-        press_info = result["press"]
-        release_info = result["release"]
-        error = None
-        stage = None
-        timed_out = False
-        disconnected = False
-        before_packet = self._packet
-        press_ack_ok = False
-        started = None
-        fatal = None
-
-        try:
-            stage = "precheck"
-            response = self._send(build_request(COMMAND_PING, _PLAYER))
-            buttons_now, before_packet = self._check_response(
-                response, "precheck"
-            )
-            if buttons_now != 0:
-                raise _BridgeError(
-                    "precheck: pad is not neutral (buttons 0x{:04x})".format(
-                        buttons_now
-                    )
-                )
-            self._packet = before_packet
-            result["before_packet"] = before_packet
-
-            stage = "press"
-            started = time.monotonic()
-            raw = spec["raw"]
-            request = build_request(
-                COMMAND_SET_STATE,
-                _PLAYER,
-                spec["mask"],
-                raw["lt"],
-                raw["rt"],
-                raw["lx"],
-                raw["ly"],
-                raw["rx"],
-                raw["ry"],
-                spec["hold_ms"],
-            )
-            self._may_be_held = True
-            response = self._send(request)
-            buttons_acked, ack_packet = self._check_response(
-                response, "press", expected_buttons=spec["mask"]
-            )
-            press_ack_ok = True
-            press_info["ack_packet"] = ack_packet
-            self._packet = ack_packet
-
-            deadline = min(
-                started + spec["hold_ms"] / 1000.0,
-                time.monotonic() + self.read_timeout,
-            )
-            if spec["non_neutral"]:
-                hold_end = started + spec["hold_ms"] / 1000.0
-
-                def press_read(buttons_seen, packet):
-                    if buttons_seen != spec["mask"]:
-                        if (
-                            buttons_seen == 0
-                            and time.monotonic() >= hold_end
-                        ):
-                            return False
-                        raise _BridgeError(
-                            "press: effective buttons 0x{:04x}, expected "
-                            "0x{:04x}".format(buttons_seen, spec["mask"])
-                        )
-                    return packet != ack_packet
-
-                _buttons, observed_packet = self._poll(
-                    press_read, deadline, "press"
-                )
-                press_info["packet"] = observed_packet
-                press_info["driver_read"] = True
-                press_info["changed"] = True
-                self._packet = observed_packet
-            press_info["elapsed_ms"] = round(
-                (time.monotonic() - started) * 1000.0, 3
-            )
-
-            hold_deadline = started + spec["hold_ms"] / 1000.0
-            remaining = hold_deadline - time.monotonic()
-            if remaining > 0:
-                time.sleep(remaining)
-            result["hold_elapsed_ms"] = round(
-                (time.monotonic() - started) * 1000.0, 3
-            )
-        except PadConnectionError as exc:
-            error = str(exc)
-            stage = stage or "press"
-            timed_out = exc.timed_out
-            disconnected = True
-        except _ActionTimeout as exc:
-            error = str(exc)
-            stage = stage or "press"
-            timed_out = True
-        except _BridgeError as exc:
-            error = str(exc)
-            stage = stage or "press"
-        except Exception as exc:
-            error = "{}: {}".format(type(exc).__name__, exc)
-            stage = stage or "press"
-        except BaseException as exc:
-            error = "{}: {}".format(type(exc).__name__, exc)
-            stage = stage or "press"
-            fatal = exc
-
-        if error is not None and stage == "press":
-            press_info["error"] = error
-
-        if self._connection is not None:
-            release_info = self._neutralize(
-                before_packet=before_packet,
-                press_packet=press_info["packet"],
-                expect_change=bool(
-                    spec["non_neutral"] and press_ack_ok
-                ),
-            )
-            if release_info.get("error") and error is None:
-                error = release_info["error"]
-                timed_out = bool(release_info.get("timed_out"))
-                disconnected = bool(
-                    release_info.get("disconnected", disconnected)
-                )
-                stage = "release"
-        else:
-            release_info["error"] = (
-                "bridge connection lost; server clears state on disconnect"
-            )
-            disconnected = True
-
-        result["release"] = release_info
-        result["release_packet"] = release_info["packet"]
-        result["packet"] = self._packet
-        result["press_packet"] = press_info["packet"]
-        result["driver_read"] = {
-            "press": bool(press_info["driver_read"]),
-            "release": bool(release_info["driver_read"]),
+    def _pair_failure(self, message, stage, timed_out=False, disconnected=False):
+        return {
+            "ok": False,
+            "first": self._failure(
+                message,
+                stage,
+                timed_out=timed_out,
+                disconnected=disconnected,
+                player=0,
+            ),
+            "second": self._failure(
+                message,
+                stage,
+                timed_out=timed_out,
+                disconnected=disconnected,
+                player=1,
+            ),
+            "hold_elapsed_ms": None,
+            "error": message,
         }
-        if spec["non_neutral"]:
-            ok = (
-                error is None
-                and result["driver_read"]["press"]
-                and result["driver_read"]["release"]
+
+    def act_pair(self, first, second):
+        """Press slot 0 and slot 1 together for one shared bounded hold."""
+        errors = []
+        first_spec = None
+        second_spec = None
+        try:
+            first_spec = _validate_action_dict(first, "first")
+        except ValueError as exc:
+            errors.append(str(exc))
+        try:
+            second_spec = _validate_action_dict(second, "second")
+        except ValueError as exc:
+            errors.append(str(exc))
+        if errors:
+            return self._pair_failure("; ".join(errors), "validation")
+        if first_spec["hold_ms"] != second_spec["hold_ms"]:
+            return self._pair_failure(
+                "act_pair requires equal hold_ms", "validation"
             )
-        else:
-            ok = error is None
-        if not ok and error is None:
-            error = "driver read evidence missing"
-            stage = stage or "release"
-        result["ok"] = bool(ok)
-        result["error"] = error
-        result["stage"] = stage
-        result["timed_out"] = bool(timed_out)
-        result["disconnected"] = bool(disconnected)
-        if fatal is not None:
-            raise fatal
-        return result
+        if not self.dual:
+            return self._pair_failure(
+                "act_pair requires a dual pad", "validation"
+            )
+        if self._closed:
+            return self._pair_failure("pad is closed", "closed")
+        if self._connection is None:
+            return self._pair_failure(
+                "bridge connection is not available",
+                "connection",
+                disconnected=True,
+            )
+        results = self._execute(
+            [(0, first_spec), (1, second_spec)], first_spec["hold_ms"]
+        )
+        first_result = results[0]
+        second_result = results[1]
+        errors = []
+        for player, result in ((0, first_result), (1, second_result)):
+            if result["error"] is not None:
+                errors.append("player {}: {}".format(player, result["error"]))
+        error = "; ".join(errors) if errors else None
+        ok = first_result["ok"] and second_result["ok"] and error is None
+        return {
+            "ok": bool(ok),
+            "first": first_result,
+            "second": second_result,
+            "hold_elapsed_ms": first_result["hold_elapsed_ms"],
+            "error": error,
+        }
 
     def close(self):
         """Release any held state and close the persistent connection once."""
@@ -604,17 +944,16 @@ class Pad:
         connection = self._connection
         self._connection = None
         if connection is None:
-            self._may_be_held = False
+            self._may_be_held = {0: False, 1: False}
             return
-        if self._may_be_held:
+        for player in _PLAYERS:
+            if not self._may_be_held[player]:
+                continue
             try:
-                connection.command(
-                    build_request(COMMAND_SET_STATE, _PLAYER,
-                                  0, 0, 0, 0, 0, 0, 0, 0)
-                )
+                connection.command(_neutral_request(player))
             except Exception:
                 pass
-        self._may_be_held = False
+        self._may_be_held = {0: False, 1: False}
         try:
             connection.close()
         except Exception:

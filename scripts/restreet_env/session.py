@@ -251,7 +251,8 @@ def sanitized_environment(base=None):
             if not key.startswith(SANITIZED_ENV_PREFIXES)}
 
 
-def build_game_environment(session, frames, pad_socket, preset, base=None, telemetry=False):
+def build_game_environment(session, frames, pad_socket, preset, base=None,
+                           telemetry=False, dual=False):
     validate_preset(preset)
     env = sanitized_environment(base)
     session = Path(session)
@@ -260,7 +261,7 @@ def build_game_environment(session, frames, pad_socket, preset, base=None, telem
         "RESTREET_CAPTURE_DIR": str(frames),
         "RESTREET_CAPTURE_INTERVAL_MS": str(CAPTURE_INTERVAL_MS),
         "RESTREET_CAPTURE_ALLOW_PAUSE": "1",
-        "RESTREET_CONTROL_MODE": "agent-cpu",
+        "RESTREET_CONTROL_MODE": "ai-ai" if dual else "agent-cpu",
         "RESTREET_CONTROL_SOCKET": str(pad_socket),
         "XDG_DATA_HOME": str(xdg),
         "XDG_CONFIG_HOME": str(xdg / "config"),
@@ -295,8 +296,10 @@ def prepare_bundle(app, socket_dir):
     return copy / "Contents/MacOS/fifastreet", (app / "Contents/MacOS/GameData").resolve()
 
 
-def create_pad(socket_path):
+def create_pad(socket_path, dual=False):
     from restreet_env.pad import Pad
+    if dual:
+        return Pad(socket_path, dual=True)
     return Pad(socket_path)
 
 
@@ -320,13 +323,21 @@ def _validate_number(value, name, low, high):
     return number
 
 
-def normalize_action_fields(payload):
+def validate_player(player):
+    if isinstance(player, bool) or not isinstance(player, int) or player not in (0, 1):
+        raise SessionError("player must be 0 or 1")
+    return player
+
+
+def _normalize_action_payload(payload, require_buttons):
     if not isinstance(payload, dict):
         raise SessionError("invalid action")
     if set(payload) - set(ACTION_FIELDS):
         raise SessionError("unexpected action field")
     if "buttons" not in payload:
-        raise SessionError("buttons required")
+        if require_buttons:
+            raise SessionError("buttons required")
+        payload = {**payload, "buttons": ""}
     buttons = _normalize_buttons(payload["buttons"])
     hold_ms = payload.get("hold_ms", 220)
     if isinstance(hold_ms, bool) or not isinstance(hold_ms, int):
@@ -339,6 +350,23 @@ def normalize_action_fields(payload):
     for name in ("lt", "rt"):
         action[name] = _validate_number(payload.get(name, 0.0), name, 0.0, 1.0)
     return action
+
+
+def normalize_action_fields(payload):
+    return _normalize_action_payload(payload, True)
+
+
+def normalize_pair_fields(first, second):
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        raise SessionError("invalid pair action")
+    for payload in (first, second):
+        if "player" in payload:
+            raise SessionError("pair action must not include player")
+    first_action = _normalize_action_payload(first, False)
+    second_action = _normalize_action_payload(second, False)
+    if first_action["hold_ms"] != second_action["hold_ms"]:
+        raise SessionError("pair actions must have equal hold_ms")
+    return first_action, second_action
 
 
 def _metadata_deadline(meta, action=False):
@@ -768,13 +796,14 @@ def _stdin_should_monitor():
 class SessionSupervisor:
     def __init__(self, session_id, session_path, preset, seconds, game, pad=None,
                  deadline_mono=None, deadline_unix=None, started_mono=None,
-                 action_log=None):
+                 action_log=None, dual=False):
         self.session_id = session_id
         self.session_path = Path(session_path)
         self.preset = preset
         self.seconds = seconds
         self.game = game
         self.pad = pad
+        self.dual = bool(dual)
         now = monotonic()
         self.started_mono = now if started_mono is None else started_mono
         self.deadline_mono = now + seconds if deadline_mono is None else deadline_mono
@@ -865,22 +894,38 @@ class SessionSupervisor:
             return {"ok": True, "session_id": self.session_id, "stopping": True,
                     "already_stopping": not changed}
         if command == "act":
-            if set(request) - (set(ACTION_FIELDS) | {"cmd"}):
+            if set(request) - (set(ACTION_FIELDS) | {"cmd", "player"}):
                 raise SessionError("unexpected action field")
-            fields = {key: value for key, value in request.items() if key != "cmd"}
+            fields = {key: value for key, value in request.items()
+                      if key not in ("cmd", "player")}
+            player = validate_player(request.get("player", 0))
             try:
                 action = normalize_action_fields(fields)
             except SessionError as exc:
-                self._record_action(fields, {"ok": False, "error": str(exc)})
+                self._record_action(fields, {"ok": False, "error": str(exc)}, player)
                 raise
-            return self.act(action)
+            return self.act(action, player)
+        if command == "pair":
+            if set(request) != {"cmd", "first", "second"}:
+                raise SessionError("unexpected control field")
+            first_raw = request.get("first")
+            second_raw = request.get("second")
+            try:
+                first, second = normalize_pair_fields(first_raw, second_raw)
+            except SessionError as exc:
+                self._record_pair_action(
+                    first_raw, second_raw, {"ok": False, "error": str(exc)})
+                raise
+            return self.act_pair(first, second)
         raise SessionError("unsupported command")
 
-    def _check_live(self, hold_ms):
+    def _check_live(self, hold_ms, player=0):
         with self._state_lock:
             stopping, reason = self._stopping, self._stop_reason
         if self.pad is None:
             return "pad not ready"
+        if player != 0 and not self.dual:
+            return "player 1 requires a dual session"
         if stopping:
             return f"session is stopping ({reason or 'requested'})"
         if self._child_rc is not None or self.game.poll() is not None:
@@ -892,27 +937,65 @@ class SessionSupervisor:
             return "action would exceed session deadline"
         return None
 
-    def act(self, action):
+    def act(self, action, player=0):
         with self._action_lock:
-            error = self._check_live(action["hold_ms"])
-            if error is not None:
-                result = {"ok": False, "error": error}
+            try:
+                player = validate_player(player)
+            except SessionError as exc:
+                result = {"ok": False, "error": str(exc)}
                 self._record_action(action, result)
                 return result
+            error = self._check_live(action["hold_ms"], player)
+            if error is not None:
+                result = {"ok": False, "error": error}
+                self._record_action(action, result, player)
+                return result
+            kwargs = {
+                "buttons": action["buttons"], "hold_ms": action["hold_ms"],
+                "lx": action["lx"], "ly": action["ly"], "rx": action["rx"],
+                "ry": action["ry"], "lt": action["lt"], "rt": action["rt"],
+            }
+            if player != 0:
+                kwargs["player"] = player
             try:
-                result = self.pad.act(
-                    buttons=action["buttons"], hold_ms=action["hold_ms"],
-                    lx=action["lx"], ly=action["ly"], rx=action["rx"],
-                    ry=action["ry"], lt=action["lt"], rt=action["rt"])
+                result = self.pad.act(**kwargs)
             except Exception as exc:
                 result = {"ok": False, "error": f"pad error: {exc}"}
             if not isinstance(result, dict):
                 result = {"ok": False, "error": "invalid pad response"}
-            self._record_action(action, result)
+            self._record_action(action, result, player)
             return result
 
-    def _record_action(self, fields, result):
-        entry = {"time": round(wall_time(), 3), "session_id": self.session_id}
+    def act_pair(self, first, second):
+        with self._action_lock:
+            hold_ms = first.get("hold_ms") if isinstance(first, dict) else None
+            if (isinstance(hold_ms, bool) or not isinstance(hold_ms, int)
+                    or not isinstance(second, dict)
+                    or second.get("hold_ms") != hold_ms):
+                result = {"ok": False, "error": "pair actions must have equal hold_ms"}
+                self._record_pair_action(first, second, result)
+                return result
+            if not self.dual:
+                result = {"ok": False, "error": "pair requires a dual session"}
+                self._record_pair_action(first, second, result)
+                return result
+            error = self._check_live(hold_ms)
+            if error is not None:
+                result = {"ok": False, "error": error}
+                self._record_pair_action(first, second, result)
+                return result
+            try:
+                result = self.pad.act_pair(first, second)
+            except Exception as exc:
+                result = {"ok": False, "error": f"pad error: {exc}"}
+            if not isinstance(result, dict):
+                result = {"ok": False, "error": "invalid pad response"}
+            self._record_pair_action(first, second, result)
+            return result
+
+    def _record_action(self, fields, result, player=0):
+        entry = {"time": round(wall_time(), 3), "session_id": self.session_id,
+                 "player": player}
         for key in ACTION_FIELDS:
             if key in fields:
                 entry[key] = fields[key]
@@ -920,6 +1003,40 @@ class SessionSupervisor:
         if isinstance(result, dict):
             for key in ACTION_RESULT_FIELDS:
                 if key in result:
+                    entry[key] = result[key]
+            if not entry["ok"]:
+                error = result.get("error")
+                if isinstance(error, str):
+                    entry["error"] = error[:512]
+        with self._log_lock:
+            with self.action_log.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, sort_keys=True) + "\n")
+                handle.flush()
+            self._action_count += 1
+
+    def _record_pair_action(self, first, second, result):
+        entry = {"time": round(wall_time(), 3), "session_id": self.session_id}
+        for side, player, fields in (("first", 0, first), ("second", 1, second)):
+            pad_entry = {"player": player}
+            if isinstance(fields, dict):
+                for key in ACTION_FIELDS:
+                    if key in fields:
+                        pad_entry[key] = fields[key]
+            sub = result.get(side) if isinstance(result, dict) else None
+            pad_entry["ok"] = isinstance(sub, dict) and sub.get("ok") is True
+            if isinstance(sub, dict):
+                for key in ACTION_RESULT_FIELDS:
+                    if key in sub:
+                        pad_entry[key] = sub[key]
+                if not pad_entry["ok"]:
+                    error = sub.get("error")
+                    if isinstance(error, str):
+                        pad_entry["error"] = error[:512]
+            entry[side] = pad_entry
+        entry["ok"] = isinstance(result, dict) and result.get("ok") is True
+        if isinstance(result, dict):
+            for key in ACTION_RESULT_FIELDS:
+                if key in result and key not in entry:
                     entry[key] = result[key]
             if not entry["ok"]:
                 error = result.get("error")
@@ -953,6 +1070,7 @@ class SessionSupervisor:
             "remaining_seconds": round(max(0.0, remaining), 3),
             "action_remaining_seconds": round(max(0.0, action_remaining), 3),
             "deadline_unix": self.deadline_unix, "pad_ready": self.pad is not None,
+            "dual": self.dual,
             "child_pid": getattr(self.game, "pid", None), "exit_code": child_rc,
             "actions": actions,
         }
@@ -987,7 +1105,10 @@ class SessionSupervisor:
                 self.request_stop("bridge_unavailable")
                 return self._finish_stop(error=detail, reason="bridge_unavailable")
             try:
-                self.pad = create_pad(str(socket_path))
+                if self.dual:
+                    self.pad = create_pad(str(socket_path), dual=True)
+                else:
+                    self.pad = create_pad(str(socket_path))
             except Exception as exc:
                 last_error = str(exc) or type(exc).__name__
             else:
@@ -1045,12 +1166,14 @@ class SessionSupervisor:
         return result
 
 
-def start_session(seconds, app=None, preset="normal", output=None, telemetry=False, perf_diag=False):
+def start_session(seconds, app=None, preset="normal", output=None, telemetry=False,
+                  perf_diag=False, dual=False):
     seconds = validate_seconds(seconds)
     preset = validate_preset(preset)
     lock_fd = acquire_start_lock()
     try:
-        return _start_session_locked(seconds, app, preset, output, telemetry, perf_diag)
+        return _start_session_locked(
+            seconds, app, preset, output, telemetry, perf_diag, dual)
     finally:
         release_start_lock(lock_fd)
 
@@ -1059,7 +1182,8 @@ def _announce(output, payload):
     print(json.dumps(payload, sort_keys=True), file=output, flush=True)
 
 
-def _start_session_locked(seconds, app, preset, output, telemetry=False, perf_diag=False):
+def _start_session_locked(seconds, app, preset, output, telemetry=False,
+                          perf_diag=False, dual=False):
     app_path = resolve_app(app, preset, telemetry=telemetry)
     preflight_app(app_path)
     output = sys.stdout if output is None else output
@@ -1089,7 +1213,8 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False, perf_di
     try:
         binary, data_root = prepare_bundle(app_path, socket_dir)
         environment = build_game_environment(
-            session_path, frames, pad_socket, preset, telemetry=telemetry)
+            session_path, frames, pad_socket, preset, telemetry=telemetry,
+            dual=dual)
         arguments = build_game_arguments(binary, data_root, session_path)
         if perf_diag:
             environment["RESTREET_PERF_DIAG"] = str(session_path / "runtime.jsonl")
@@ -1103,7 +1228,7 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False, perf_di
         supervisor = SessionSupervisor(
             session_id, session_path, preset, seconds, game, None,
             deadline_mono, deadline_unix, started_mono=started_mono,
-            action_log=action_log)
+            action_log=action_log, dual=dual)
         supervisor.install_signals()
         endpoint = ControlEndpoint(control_path, supervisor.handle_control)
         endpoint.start()
@@ -1116,6 +1241,7 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False, perf_di
             "frames": "frames", "action_log": "actions.jsonl",
             "capture_interval_ms": CAPTURE_INTERVAL_MS,
             "telemetry": bool(telemetry), "perf_diag": bool(perf_diag),
+            "dual": bool(dual),
             "control_socket": str(control_path),
         })
         initial = supervisor.wait_for_bridge(
@@ -1125,7 +1251,7 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False, perf_di
             _announce(output, {
                 "ok": True, "session_id": session_id, "preset": preset,
                 "seconds": seconds, "deadline_unix": deadline_unix,
-                "telemetry": bool(telemetry)})
+                "telemetry": bool(telemetry), "dual": bool(dual)})
             announced = True
             result = supervisor.supervise()
         else:

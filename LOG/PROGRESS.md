@@ -1439,6 +1439,29 @@ The initial candidate preflight compared against the unchanged production
 runtime and correctly rejected the new bytes. The candidate uses its own
 link output as the runtime reference and the production GPU reference.
 
+### 17 December 2026 — two virtual slots and the first tempo check
+
+The supervised CLI can assign two virtual pads over a single persistent
+bridge. A paired request validates both actions before sending, holds
+both on one timer and releases each explicitly. An early fixture depended
+on a 10 ms scheduling margin. Forcing separate expiry boundaries in the
+fake driver removed that timing dependency. Tests also cover rejection
+of the first press without sending the second, stale decisions and
+driver reads on both slots through the real supervisor with a fake game.
+
+In a fresh live run, the blue pad moved to the right while red stayed on
+the left. One paired A pulse advanced both MLS selectors with packets
+12/13 and 4/5 respectively. The runtime emitted the new audio windows.
+The owner requested keyboard control at team selection. We stopped the
+virtual session cleanly after 92.297 s and launched a separate disposable
+keyboard session without the bridge, capture or telemetry. Two-sided
+gameplay and shooting remain unverified.
+
+The [experiment plan](../docs/AGENT-EXPERIMENT.md) separates local play
+from model decisions. The offline tempo tool found 2.156 s eligible and
+0.348 s stationary across the earlier 99-sample pass window. This small
+window cannot characterize a match or prove who had the ball.
+
 ## Next work
 
 - Use the installed app for a manual match, then validate save/reload, longer

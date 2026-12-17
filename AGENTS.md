@@ -122,6 +122,16 @@ data in ignored session storage. A successful reset does not establish
 determinism. The [default five-a-side route](docs/SINGLE-AGENT-INPUT.md#offline-five-a-side-route)
 remains available.
 
+## Two-pad and human sessions
+
+Both supervised pad modes exclude the keyboard for the entire session.
+If the owner wants to play, stop the supervised game and let them use
+normal input. Do not silently switch back to automation or record a human
+demonstration. Use the [two-controller guide](docs/AGENT-PLAY.md#two-virtual-controllers)
+for `--dual`, verify each side visually and check that both selections
+are live. The local loop uses rules. Keep these results separate from
+[model comparisons](docs/AGENT-EXPERIMENT.md). Never queue menu navigation.
+
 ## Experimental pitch observations
 
 Use the [separate telemetry build](docs/BUILDING-MACOS.md#experimental-pitch-telemetry)

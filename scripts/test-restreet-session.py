@@ -56,15 +56,27 @@ class FakeGame:
 
 
 class FakePad:
-    def __init__(self, socket_path):
+    def __init__(self, socket_path, dual=False):
         self.socket_path = socket_path
+        self.dual = dual
         self.actions = []
+        self.pair_actions = []
         self.closed = False
         self.response = {"ok": True, "packet": 7}
+        self.pair_response = {
+            "ok": True,
+            "first": {"ok": True, "packet": 8},
+            "second": {"ok": True, "packet": 9},
+            "hold_elapsed_ms": 220.0,
+        }
 
-    def act(self, **kwargs):
-        self.actions.append(kwargs)
+    def act(self, player=0, **kwargs):
+        self.actions.append({"player": player, **kwargs})
         return dict(self.response)
+
+    def act_pair(self, first, second):
+        self.pair_actions.append((first, second))
+        return dict(self.pair_response)
 
     def close(self):
         self.closed = True
@@ -133,15 +145,19 @@ def write_pitch_file(path, seq=1, age_ms=0.0, rejected=0, tick=None):
     Path(path).write_bytes(data)
 
 
-def make_running_session(logs, session_id="capture-test", deadline=30.0):
+def make_running_session(logs, session_id="capture-test", deadline=30.0, dual=None):
     directory = Path(logs) / session_id
     frames = directory / "frames"
     frames.mkdir(parents=True)
-    (directory / "session.json").write_text(json.dumps({
+    meta = {
         "session_id": session_id, "state": "running", "preset": "normal",
         "seconds": 30, "deadline_unix": S.wall_time() + deadline,
         "action_deadline_unix": S.wall_time() + max(0.0, deadline - S.STOP_GRACE_SECONDS),
-    }))
+        "control_socket": "/tmp/restreet-test-ctl.sock",
+    }
+    if dual is not None:
+        meta["dual"] = dual
+    (directory / "session.json").write_text(json.dumps(meta))
     return directory, frames
 
 
@@ -607,6 +623,30 @@ class SessionUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(S.SessionError, "telemetry"):
                 S.resolve_app(plain, "normal", telemetry=True)
 
+    def test_environment_dual_mode_opt_in_and_default_isolation(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            session = root / "session"
+            frames = session / "frames"
+            socket_path = root / "pad.sock"
+            base = {
+                "PATH": "/usr/bin",
+                "RESTREET_CONTROL_MODE": "human-ai",
+                "RESTREET_PERF_DIAG": "/inherited/runtime.jsonl",
+            }
+            single = S.build_game_environment(
+                session, frames, socket_path, "normal", base)
+            self.assertEqual(single["RESTREET_CONTROL_MODE"], "agent-cpu")
+            self.assertNotIn("RESTREET_PERF_DIAG", single)
+            dual = S.build_game_environment(
+                session, frames, socket_path, "normal", base, dual=True)
+            self.assertEqual(dual["RESTREET_CONTROL_MODE"], "ai-ai")
+            self.assertNotIn("RESTREET_PERF_DIAG", dual)
+            native_dual = S.build_game_environment(
+                session, frames, socket_path, "native", base, dual=True)
+            self.assertEqual(native_dual["RESTREET_CONTROL_MODE"], "ai-ai")
+            self.assertEqual(native_dual["REX_NATIVE_LIBC_HOOKS"], "1")
+
     def test_capture_locked_metadata_keeps_original_deadline(self):
         with tempfile.TemporaryDirectory() as raw:
             logs = Path(raw)
@@ -684,6 +724,45 @@ class SessionUnitTests(unittest.TestCase):
         ):
             with self.assertRaises(S.SessionError):
                 S.normalize_action_fields(bad)
+
+    def test_pair_action_validation_requires_equal_holds_and_no_player(self):
+        self.assertEqual(S.validate_player(0), 0)
+        self.assertEqual(S.validate_player(1), 1)
+        for bad in (True, False, -1, 2, 1.0, "0", None):
+            with self.assertRaises(S.SessionError):
+                S.validate_player(bad)
+        first, second = S.normalize_pair_fields(
+            {"buttons": " A ", "hold_ms": 180}, {"lx": 0.9, "hold_ms": 180})
+        self.assertEqual(first, {
+            "buttons": "A", "hold_ms": 180,
+            "lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0,
+        })
+        self.assertEqual(second, {
+            "buttons": "", "hold_ms": 180,
+            "lx": 0.9, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0,
+        })
+        defaults = S.normalize_pair_fields({"buttons": "Start"}, {"ly": -0.5})
+        self.assertEqual(defaults[0]["hold_ms"], 220)
+        self.assertEqual(defaults[1]["hold_ms"], 220)
+        self.assertEqual(defaults[1]["buttons"], "")
+        for bad_first, bad_second in (
+            ({}, []),
+            ([], {}),
+            ({"buttons": "A", "player": 0}, {"buttons": "B"}),
+            ({"buttons": "A"}, {"buttons": "B", "player": 1}),
+            ({"buttons": "A", "hold_ms": 180}, {"buttons": "B"}),
+            ({"buttons": "A", "hold_ms": 180}, {"buttons": "B", "hold_ms": 179}),
+            ({"buttons": "A", "extra": 1}, {"buttons": "B", "extra": 1}),
+            ({"buttons": "A;rm"}, {"buttons": "B"}),
+            ({"buttons": "A", "hold_ms": 39}, {"buttons": "B", "hold_ms": 39}),
+            ({"buttons": "A", "hold_ms": 3001}, {"buttons": "B", "hold_ms": 3001}),
+            ({"buttons": "A", "hold_ms": 180}, {"buttons": "B", "hold_ms": True}),
+            ({"buttons": "A", "lx": 1.1}, {"buttons": "B"}),
+            ({"buttons": "A", "lt": -0.1}, {"buttons": "B"}),
+            ({"buttons": "A", "rx": float("nan")}, {"buttons": "B"}),
+        ):
+            with self.assertRaises(S.SessionError):
+                S.normalize_pair_fields(bad_first, bad_second)
 
     def test_live_deadline_uses_action_reservation(self):
         now = S.wall_time()
@@ -926,6 +1005,354 @@ class SessionUnitTests(unittest.TestCase):
             self.assertFalse(Path(endpoint.path).exists())
 
 
+    def test_supervisor_dual_act_pair_logs_and_shared_deadline(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            action_log = root / "actions.jsonl"
+            action_log.write_text("", encoding="utf-8")
+            game = FakeGame()
+            pad = FakePad("pad", dual=True)
+            supervisor = S.SessionSupervisor(
+                "dual-id", root, "normal", 30, game, pad,
+                deadline_mono=S.monotonic() + 30, deadline_unix=S.wall_time() + 30,
+                action_log=action_log, dual=True)
+            self.assertTrue(supervisor.status()["dual"])
+
+            action = S.normalize_action_fields({"buttons": "Start", "hold_ms": 40})
+            pad.response = {
+                "ok": True, "press_packet": 7, "release_packet": 8,
+                "driver_read": {"press": True, "release": True},
+                "hold_elapsed_ms": 41.0, "packet": 99,
+            }
+            self.assertTrue(supervisor.act(action, 1)["ok"])
+            self.assertEqual(pad.actions[-1]["player"], 1)
+            self.assertEqual(pad.actions[-1]["buttons"], "Start")
+
+            first, second = S.normalize_pair_fields(
+                {"buttons": "A", "hold_ms": 180}, {"lx": 0.9, "hold_ms": 180})
+            pad.pair_response = {
+                "ok": True, "hold_elapsed_ms": 181.5, "packet": 123,
+                "slot_1_rejected": True,
+                "first": {
+                    "ok": True, "press_packet": 10, "release_packet": 11,
+                    "driver_read": {"press": True, "release": True},
+                    "hold_elapsed_ms": 181.0, "packet": 124,
+                    "request": {"buttons": ["a"]}, "press": {"packet": 10},
+                    "stage": None,
+                },
+                "second": {
+                    "ok": False, "error": "driver read evidence missing",
+                    "press_packet": None, "release_packet": None,
+                    "driver_read": {"press": False, "release": False},
+                    "hold_elapsed_ms": None, "packet": 125, "stage": "release",
+                },
+            }
+            pair_result = supervisor.act_pair(first, second)
+            self.assertTrue(pair_result["ok"])
+            self.assertEqual(pad.pair_actions, [(first, second)])
+            self.assertEqual(supervisor.status()["actions"], 2)
+
+            lines = [json.loads(line) for line in action_log.read_text().splitlines()]
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(lines[0]["player"], 1)
+            self.assertEqual(lines[0]["buttons"], "Start")
+            self.assertEqual(lines[0]["press_packet"], 7)
+            self.assertNotIn("packet", lines[0])
+            self.assertTrue(lines[1]["ok"])
+            self.assertEqual(lines[1]["hold_elapsed_ms"], 181.5)
+            for key in ("packet", "slot_1_rejected"):
+                self.assertNotIn(key, lines[1])
+            self.assertEqual(lines[1]["first"]["player"], 0)
+            self.assertEqual(lines[1]["first"]["buttons"], "A")
+            self.assertEqual(lines[1]["first"]["hold_ms"], 180)
+            self.assertEqual(lines[1]["first"]["press_packet"], 10)
+            self.assertEqual(lines[1]["first"]["release_packet"], 11)
+            self.assertEqual(lines[1]["first"]["driver_read"],
+                             {"press": True, "release": True})
+            for key in ("packet", "request", "press", "stage"):
+                self.assertNotIn(key, lines[1]["first"])
+            self.assertEqual(lines[1]["second"]["player"], 1)
+            self.assertEqual(lines[1]["second"]["buttons"], "")
+            self.assertEqual(lines[1]["second"]["lx"], 0.9)
+            self.assertFalse(lines[1]["second"]["ok"])
+            self.assertIsNone(lines[1]["second"]["press_packet"])
+            self.assertEqual(lines[1]["second"]["error"],
+                             "driver read evidence missing")
+            for key in ("packet", "stage"):
+                self.assertNotIn(key, lines[1]["second"])
+
+            shared_log = root / "shared.jsonl"
+            shared_log.write_text("", encoding="utf-8")
+            shared_pad = FakePad("pad", dual=True)
+            shared_game = FakeGame()
+            with patch.object(S, "STOP_GRACE_SECONDS", 0.0):
+                shared = S.SessionSupervisor(
+                    "shared-id", root, "normal", 30, shared_game, shared_pad,
+                    deadline_mono=S.monotonic() + 0.5,
+                    deadline_unix=S.wall_time() + 0.5,
+                    action_log=shared_log, dual=True)
+                pair = S.normalize_pair_fields(
+                    {"buttons": "A", "hold_ms": 300},
+                    {"buttons": "B", "hold_ms": 300})
+                self.assertTrue(shared.act_pair(*pair)["ok"])
+                self.assertEqual(len(shared_pad.pair_actions), 1)
+                late = S.normalize_pair_fields(
+                    {"buttons": "A", "hold_ms": 800},
+                    {"buttons": "B", "hold_ms": 800})
+                rejected = shared.act_pair(*late)
+                self.assertFalse(rejected["ok"])
+                self.assertIn("deadline", rejected["error"])
+                self.assertEqual(len(shared_pad.pair_actions), 1)
+            self.assertEqual(shared.status()["actions"], 2)
+            shared_lines = [
+                json.loads(line) for line in shared_log.read_text().splitlines()]
+            self.assertEqual(len(shared_lines), 2)
+            self.assertTrue(shared_lines[0]["ok"])
+            self.assertFalse(shared_lines[1]["ok"])
+            self.assertIn("deadline", shared_lines[1]["error"])
+
+    def test_supervisor_refuses_pair_and_player1_on_single(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            action_log = root / "actions.jsonl"
+            action_log.write_text("", encoding="utf-8")
+            game = FakeGame()
+            pad = FakePad("pad")
+            supervisor = S.SessionSupervisor(
+                "single-id", root, "normal", 30, game, pad,
+                deadline_mono=S.monotonic() + 30, deadline_unix=S.wall_time() + 30,
+                action_log=action_log)
+            self.assertFalse(supervisor.status()["dual"])
+            action = S.normalize_action_fields({"buttons": "A", "hold_ms": 40})
+            refused = supervisor.act(action, 1)
+            self.assertFalse(refused["ok"])
+            self.assertIn("dual", refused["error"])
+            self.assertEqual(pad.actions, [])
+            first, second = S.normalize_pair_fields(
+                {"buttons": "A", "hold_ms": 40}, {"buttons": "B", "hold_ms": 40})
+            refused_pair = supervisor.act_pair(first, second)
+            self.assertFalse(refused_pair["ok"])
+            self.assertIn("dual", refused_pair["error"])
+            self.assertEqual(pad.pair_actions, [])
+            invalid = supervisor.act(action, 2)
+            self.assertFalse(invalid["ok"])
+            self.assertIn("player", invalid["error"])
+            self.assertEqual(pad.actions, [])
+            self.assertTrue(supervisor.act(action)["ok"])
+            self.assertEqual(len(pad.actions), 1)
+            self.assertEqual(pad.actions[0]["player"], 0)
+            self.assertEqual(supervisor.status()["actions"], 4)
+            lines = [json.loads(line) for line in action_log.read_text().splitlines()]
+            self.assertEqual(len(lines), 4)
+            self.assertFalse(lines[0]["ok"])
+            self.assertEqual(lines[0]["player"], 1)
+            self.assertFalse(lines[1]["ok"])
+            self.assertEqual(lines[1]["first"]["player"], 0)
+            self.assertEqual(lines[1]["second"]["player"], 1)
+            self.assertFalse(lines[2]["ok"])
+            self.assertTrue(lines[3]["ok"])
+
+    def test_supervisor_serializes_pair_and_act_on_one_lock(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            action_log = root / "actions.jsonl"
+            action_log.write_text("", encoding="utf-8")
+            game = FakeGame()
+            started = threading.Event()
+            release = threading.Event()
+            order = []
+
+            class BlockingPad(FakePad):
+                def act_pair(self, first, second):
+                    order.append("pair-start")
+                    started.set()
+                    release.wait(2.0)
+                    order.append("pair-end")
+                    return super().act_pair(first, second)
+
+                def act(self, player=0, **kwargs):
+                    order.append(f"act-{player}")
+                    return super().act(player=player, **kwargs)
+
+            pad = BlockingPad("pad", dual=True)
+            supervisor = S.SessionSupervisor(
+                "lock-id", root, "normal", 30, game, pad,
+                deadline_mono=S.monotonic() + 30, deadline_unix=S.wall_time() + 30,
+                action_log=action_log, dual=True)
+            action = S.normalize_action_fields({"buttons": "A", "hold_ms": 40})
+            first, second = S.normalize_pair_fields(
+                {"buttons": "A", "hold_ms": 40}, {"buttons": "B", "hold_ms": 40})
+            results = {}
+            pair_thread = threading.Thread(
+                target=lambda: results.setdefault(
+                    "pair", supervisor.act_pair(first, second)), daemon=True)
+            pair_thread.start()
+            self.assertTrue(started.wait(1.0))
+            act_thread = threading.Thread(
+                target=lambda: results.setdefault(
+                    "act", supervisor.act(action, 0)), daemon=True)
+            act_thread.start()
+            time.sleep(0.05)
+            self.assertEqual(order, ["pair-start"])
+            release.set()
+            pair_thread.join(timeout=2.0)
+            act_thread.join(timeout=2.0)
+            self.assertFalse(pair_thread.is_alive())
+            self.assertFalse(act_thread.is_alive())
+            self.assertEqual(order, ["pair-start", "pair-end", "act-0"])
+            self.assertTrue(results["pair"]["ok"])
+            self.assertTrue(results["act"]["ok"])
+            self.assertEqual(supervisor.status()["actions"], 2)
+
+    @patch.object(S, "STOP_GRACE_SECONDS", 0.0)
+    def test_control_endpoint_dual_player_pair_and_strict_validation(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            action_log = root / "actions.jsonl"
+            action_log.write_text("", encoding="utf-8")
+            game = FakeGame()
+            pad = FakePad("pad", dual=True)
+            supervisor = S.SessionSupervisor(
+                "dual-endpoint", root, "normal", 30, game, pad,
+                deadline_mono=S.monotonic() + 30, deadline_unix=S.wall_time() + 30,
+                action_log=action_log, dual=True)
+            endpoint = S.ControlEndpoint(root / "ctl.sock", supervisor.handle_control)
+            endpoint.start()
+            try:
+                status = S.send_control_request(endpoint.path, {"cmd": "status"})
+                self.assertTrue(status["ok"])
+                self.assertTrue(status["dual"])
+                acted = S.send_control_request(endpoint.path, {
+                    "cmd": "act", "player": 1, "buttons": "A", "hold_ms": 40})
+                self.assertTrue(acted["ok"])
+                self.assertEqual(pad.actions[0]["player"], 1)
+                paired = S.send_control_request(endpoint.path, {
+                    "cmd": "pair",
+                    "first": {"buttons": "A", "hold_ms": 40},
+                    "second": {"lx": 0.9, "hold_ms": 40},
+                })
+                self.assertTrue(paired["ok"])
+                self.assertEqual(len(pad.pair_actions), 1)
+                self.assertEqual(pad.pair_actions[0][0]["buttons"], "A")
+                self.assertEqual(pad.pair_actions[0][1]["lx"], 0.9)
+
+                for bad_request in (
+                    {"cmd": "pair", "first": {"buttons": "A"}},
+                    {"cmd": "pair", "first": {}, "second": {}, "x": 1},
+                    {"cmd": "pair", "first": {"buttons": "A", "hold_ms": 40},
+                     "second": {"lx": 0.9, "hold_ms": 41}},
+                    {"cmd": "pair", "first": {"buttons": "A", "player": 0},
+                     "second": {"lx": 0.9, "hold_ms": 40}},
+                    {"cmd": "pair", "first": [], "second": {}},
+                    {"cmd": "act", "player": True, "buttons": "A", "hold_ms": 40},
+                    {"cmd": "act", "player": 2, "buttons": "A", "hold_ms": 40},
+                ):
+                    response = S.send_control_request(endpoint.path, bad_request)
+                    self.assertFalse(response["ok"])
+                self.assertEqual(len(pad.actions), 1)
+                self.assertEqual(len(pad.pair_actions), 1)
+            finally:
+                endpoint.close()
+            log_lines = [
+                json.loads(line) for line in action_log.read_text().splitlines()]
+            self.assertEqual(log_lines[0]["player"], 1)
+            self.assertEqual(log_lines[1]["first"]["player"], 0)
+            self.assertTrue(log_lines[1]["ok"])
+
+    @patch.object(S, "STOP_GRACE_SECONDS", 0.0)
+    def test_control_endpoint_single_refuses_pair_and_player1(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            action_log = root / "actions.jsonl"
+            action_log.write_text("", encoding="utf-8")
+            game = FakeGame()
+            pad = FakePad("pad")
+            supervisor = S.SessionSupervisor(
+                "single-endpoint", root, "normal", 30, game, pad,
+                deadline_mono=S.monotonic() + 30, deadline_unix=S.wall_time() + 30,
+                action_log=action_log)
+            endpoint = S.ControlEndpoint(root / "ctl.sock", supervisor.handle_control)
+            endpoint.start()
+            try:
+                status = S.send_control_request(endpoint.path, {"cmd": "status"})
+                self.assertFalse(status["dual"])
+                for request in (
+                    {"cmd": "act", "player": 1, "buttons": "A", "hold_ms": 40},
+                    {"cmd": "pair",
+                     "first": {"buttons": "A", "hold_ms": 40},
+                     "second": {"buttons": "B", "hold_ms": 40}},
+                ):
+                    response = S.send_control_request(endpoint.path, request)
+                    self.assertFalse(response["ok"])
+                    self.assertIn("dual", response["error"])
+                self.assertEqual(pad.actions, [])
+                self.assertEqual(pad.pair_actions, [])
+                self.assertTrue(S.send_control_request(endpoint.path, {
+                    "cmd": "act", "buttons": "A", "hold_ms": 40})["ok"])
+                self.assertEqual(pad.actions[0]["player"], 0)
+            finally:
+                endpoint.close()
+
+    @patch.object(S, "STOP_GRACE_SECONDS", 0.0)
+    def test_control_pair_payload_sizes_fit_limits(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            action_log = root / "actions.jsonl"
+            action_log.write_text("", encoding="utf-8")
+            game = FakeGame()
+            pad = FakePad("pad", dual=True)
+            buttons = ",".join(["A"] * 100)
+            first, second = S.normalize_pair_fields(
+                {"buttons": buttons, "hold_ms": 3000, "lx": -0.1234567,
+                 "ly": 0.1234567, "rx": -1.0, "ry": 1.0, "lt": 0.0, "rt": 1.0},
+                {"buttons": buttons, "hold_ms": 3000, "lx": 1.0,
+                 "ly": -1.0, "rx": 0.0, "ry": 0.0, "lt": 1.0, "rt": 0.0})
+            request = {"cmd": "pair", "first": first, "second": second}
+            raw_request = json.dumps(
+                request, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+            self.assertLessEqual(len(raw_request), S.MAX_CONTROL_REQUEST_BYTES)
+            detailed_pad_result = {
+                "ok": True, "slot_1_rejected": True, "packet": 123456,
+                "before_packet": 123455, "press_packet": 123456,
+                "release_packet": 123457,
+                "driver_read": {"press": True, "release": True},
+                "press": {"packet": 123456, "ack_packet": 123456,
+                          "driver_read": True, "changed": True,
+                          "elapsed_ms": 220.123, "error": None,
+                          "timed_out": False, "disconnected": False},
+                "release": {"packet": 123457, "ack_packet": 123457,
+                            "driver_read": True, "changed": True,
+                            "elapsed_ms": 221.456, "error": None,
+                            "timed_out": False, "disconnected": False},
+                "request": {"buttons": ["a"], "button_mask": 1,
+                            "hold_ms": 3000, "lx": 0.0, "ly": 0.0,
+                            "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0,
+                            "raw": {"lt": 0, "rt": 0, "lx": 0, "ly": 0,
+                                    "rx": 0, "ry": 0}},
+                "hold_elapsed_ms": 3000.5, "error": None, "stage": None,
+                "timed_out": False, "disconnected": False,
+            }
+            pad.pair_response = {
+                "ok": True, "first": detailed_pad_result,
+                "second": dict(detailed_pad_result), "hold_elapsed_ms": 3000.5,
+            }
+            raw_response = json.dumps(
+                pad.pair_response, sort_keys=True, allow_nan=False).encode("utf-8") + b"\n"
+            self.assertLessEqual(len(raw_response), S.MAX_CONTROL_RESPONSE_BYTES)
+            supervisor = S.SessionSupervisor(
+                "payload-id", root, "normal", 30, game, pad,
+                deadline_mono=S.monotonic() + 30, deadline_unix=S.wall_time() + 30,
+                action_log=action_log, dual=True)
+            endpoint = S.ControlEndpoint(root / "ctl.sock", supervisor.handle_control)
+            endpoint.start()
+            try:
+                response = S.send_control_request(endpoint.path, request)
+                self.assertTrue(response["ok"])
+                self.assertEqual(len(pad.pair_actions), 1)
+            finally:
+                endpoint.close()
+
+
 class SessionCLITests(unittest.TestCase):
     def test_start_act_observe_status_stop_flow(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -1018,6 +1445,7 @@ class SessionCLITests(unittest.TestCase):
                 self.assertEqual(acted, {"ok": True, "packet": 7})
                 self.assertEqual(len(fake_pad.actions), 1)
                 self.assertEqual(fake_pad.actions[0], {
+                    "player": 0,
                     "buttons": "Start", "hold_ms": 40,
                     "lx": 0.5, "ly": 0.0, "rx": 0.0, "ry": 0.0,
                     "lt": 0.0, "rt": 1.0,
@@ -1082,6 +1510,286 @@ class SessionCLITests(unittest.TestCase):
                 dead_obs_code, dead_obs, _ = run_cli(["observe", "--session", session_id])
                 self.assertEqual(dead_obs_code, 1)
                 self.assertFalse(dead_obs["ok"])
+
+    def test_start_dual_status_act_player_pair_and_shutdown(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            logs = root / "logs"
+            app = make_app(root / "out")
+            output = io.StringIO()
+            fake_game = FakeGame()
+            fake_pad = FakePad("unused", dual=True)
+            fake_pad.pair_response = {
+                "ok": True, "hold_elapsed_ms": 181.5,
+                "first": {"ok": True, "press_packet": 10, "release_packet": 11,
+                          "driver_read": {"press": True, "release": True},
+                          "hold_elapsed_ms": 181.0, "packet": 55},
+                "second": {"ok": True, "press_packet": 12, "release_packet": 13,
+                           "driver_read": {"press": True, "release": True},
+                           "hold_elapsed_ms": 181.2, "packet": 56},
+            }
+            pad_calls = []
+
+            def fake_create_pad(path, dual=False):
+                pad_calls.append((path, dual))
+                return fake_pad
+
+            spawned = {}
+
+            def fake_popen(arguments, **kwargs):
+                spawned["arguments"] = arguments
+                spawned["kwargs"] = kwargs
+                return fake_game
+
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "preflight_app", lambda path: None), \
+                 patch.object(S, "create_pad", side_effect=fake_create_pad), \
+                 patch.object(S.subprocess, "Popen", side_effect=fake_popen), \
+                 patch.object(S, "_stdin_should_monitor", return_value=False):
+                result = {}
+                thread = threading.Thread(
+                    target=lambda: result.setdefault(
+                        "code", S.start_session(
+                            30, app=app, preset="normal", output=output, dual=True)),
+                    daemon=True)
+                thread.start()
+                deadline = time.monotonic() + 5.0
+                session_id = None
+                while time.monotonic() < deadline:
+                    if logs.exists():
+                        for entry in logs.iterdir():
+                            if ((entry / "session.json").exists()
+                                    and output.getvalue().strip()):
+                                session_id = entry.name
+                                break
+                    if session_id is not None:
+                        break
+                    time.sleep(0.01)
+                self.assertIsNotNone(session_id)
+                session_path = logs / session_id
+                started = json.loads(output.getvalue().strip().splitlines()[0])
+                self.assertTrue(started["ok"])
+                self.assertTrue(started["dual"])
+                self.assertEqual(
+                    spawned["kwargs"]["env"]["RESTREET_CONTROL_MODE"], "ai-ai")
+                meta = json.loads((session_path / "session.json").read_text())
+                self.assertIs(meta["dual"], True)
+                self.assertEqual(pad_calls[-1][1], True)
+
+                status_code, status, _ = run_cli(["status", "--session", session_id])
+                self.assertEqual(status_code, 0)
+                self.assertTrue(status["dual"])
+
+                act_code, acted, _ = run_cli([
+                    "act", "--session", session_id, "--player", "1",
+                    "--buttons", "A", "--hold-ms", "40"])
+                self.assertEqual(act_code, 0)
+                self.assertTrue(acted["ok"])
+                self.assertEqual(fake_pad.actions[0]["player"], 1)
+
+                pair_code, paired, _ = run_cli([
+                    "pair", "--session", session_id,
+                    "--first", '{"buttons":"A","hold_ms":180}',
+                    "--second", '{"lx":0.9,"hold_ms":180}'])
+                self.assertEqual(pair_code, 0)
+                self.assertEqual(paired, fake_pad.pair_response)
+                self.assertEqual(len(fake_pad.pair_actions), 1)
+                first, second = fake_pad.pair_actions[0]
+                self.assertEqual(first, {
+                    "buttons": "A", "hold_ms": 180, "lx": 0.0, "ly": 0.0,
+                    "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0})
+                self.assertEqual(second, {
+                    "buttons": "", "hold_ms": 180, "lx": 0.9, "ly": 0.0,
+                    "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0})
+
+                status_code, status, _ = run_cli(["status", "--session", session_id])
+                self.assertEqual(status_code, 0)
+                self.assertEqual(status["actions"], 2)
+                log_lines = [
+                    json.loads(line)
+                    for line in (session_path / "actions.jsonl").read_text().splitlines()
+                ]
+                self.assertEqual(len(log_lines), 2)
+                self.assertEqual(log_lines[0]["player"], 1)
+                self.assertEqual(log_lines[0]["buttons"], "A")
+                self.assertTrue(log_lines[1]["ok"])
+                self.assertEqual(log_lines[1]["first"]["player"], 0)
+                self.assertEqual(log_lines[1]["second"]["player"], 1)
+                self.assertEqual(log_lines[1]["first"]["press_packet"], 10)
+                self.assertEqual(log_lines[1]["second"]["release_packet"], 13)
+
+                stop_code, stopped, _ = run_cli(["stop", "--session", session_id])
+                self.assertEqual(stop_code, 0)
+                self.assertTrue(stopped["stopping"])
+                thread.join(timeout=5.0)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(result["code"], 0)
+                self.assertTrue(fake_pad.closed)
+                ended_meta = json.loads((session_path / "session.json").read_text())
+                self.assertIs(ended_meta["dual"], True)
+                ended_code, ended, _ = run_cli(["status", "--session", session_id])
+                self.assertEqual(ended_code, 0)
+                self.assertFalse(ended["running"])
+                self.assertTrue(ended["dual"])
+
+    def test_start_perf_diag_defaults_and_optin_fixture(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            logs = root / "logs"
+            app = make_app(root / "out")
+            spawned = []
+
+            def fake_popen(arguments, **kwargs):
+                spawned.append((arguments, kwargs))
+                return FakeGame(exit_immediately=True, exit_code=0)
+
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "preflight_app", lambda path: None), \
+                 patch.object(S, "create_pad",
+                              side_effect=AssertionError("not ready")), \
+                 patch.object(S.subprocess, "Popen", side_effect=fake_popen), \
+                 patch.object(S, "_stdin_should_monitor", return_value=False), \
+                 patch.dict(os.environ, {
+                     "RESTREET_PERF_DIAG": "/inherited/runtime.jsonl"}):
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(app)])
+                self.assertEqual(code, 1)
+                self.assertEqual(len(spawned), 1)
+                default_path = logs / payload["session_id"]
+                default_args, default_kwargs = spawned[0]
+                self.assertNotIn("RESTREET_PERF_DIAG", default_kwargs["env"])
+                self.assertFalse(
+                    any("--vulkan_log_present_timing" in str(arg)
+                        for arg in default_args))
+                self.assertFalse(
+                    any(str(arg).startswith("--perf_log_csv=")
+                        for arg in default_args))
+                default_meta = json.loads(
+                    (default_path / "session.json").read_text())
+                self.assertIs(default_meta["perf_diag"], False)
+                self.assertIs(default_meta["dual"], False)
+
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(app), "--perf-diag"])
+                self.assertEqual(code, 1)
+                self.assertEqual(len(spawned), 2)
+                optin_path = logs / payload["session_id"]
+                optin_args, optin_kwargs = spawned[1]
+                self.assertEqual(
+                    optin_kwargs["env"]["RESTREET_PERF_DIAG"],
+                    str(optin_path / "runtime.jsonl"))
+                self.assertIn(
+                    "--vulkan_log_present_timing=true", optin_args)
+                self.assertIn(
+                    f"--perf_log_csv={optin_path / 'guest-perf.csv'}", optin_args)
+                optin_meta = json.loads((optin_path / "session.json").read_text())
+                self.assertIs(optin_meta["perf_diag"], True)
+
+    def test_single_session_cli_refuses_pair_and_player1_before_send(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            make_running_session(logs, session_id="single-cli", dual=False)
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "send_control_request",
+                              side_effect=AssertionError("must not send")) as send:
+                code, payload, _ = run_cli([
+                    "act", "--session", "single-cli", "--player", "1",
+                    "--buttons", "A"])
+                self.assertEqual(code, 1)
+                self.assertFalse(payload["ok"])
+                self.assertIn("dual", payload["error"])
+                send.assert_not_called()
+                code, payload, _ = run_cli([
+                    "pair", "--session", "single-cli",
+                    "--first", '{"buttons":"A","hold_ms":180}',
+                    "--second", '{"lx":0.9,"hold_ms":180}'])
+                self.assertEqual(code, 1)
+                self.assertFalse(payload["ok"])
+                self.assertIn("dual", payload["error"])
+                send.assert_not_called()
+
+    def test_dual_pair_cli_validates_and_sends_normalized_request(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            directory, frames = make_running_session(
+                logs, session_id="dual-cli", dual=True)
+            meta_path = directory / "session.json"
+            response = {
+                "ok": True, "hold_elapsed_ms": 180.0,
+                "first": {"ok": True}, "second": {"ok": True},
+            }
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "send_control_request",
+                              return_value=response) as send:
+                for first, second in (
+                    ("not-json", '{"buttons":"A","hold_ms":180}'),
+                    ('[{"buttons":"A"}]', '{"buttons":"A","hold_ms":180}'),
+                    ('{"buttons":"A","hold_ms":180}', '{"lx":0.9}'),
+                    ('{"buttons":"A","hold_ms":180}',
+                     '{"lx":0.9,"hold_ms":179}'),
+                    ('{"buttons":"A","player":0,"hold_ms":180}',
+                     '{"lx":0.9,"hold_ms":180}'),
+                    ('{"buttons":"A","extra":1,"hold_ms":180}',
+                     '{"lx":0.9,"hold_ms":180}'),
+                    ('{"buttons":"A","hold_ms":39}',
+                     '{"lx":0.9,"hold_ms":39}'),
+                ):
+                    code, payload, _ = run_cli([
+                        "pair", "--session", "dual-cli",
+                        "--first", first, "--second", second])
+                    self.assertEqual(code, 1)
+                    self.assertFalse(payload["ok"])
+                send.assert_not_called()
+
+                code, payload, _ = run_cli([
+                    "pair", "--session", "dual-cli",
+                    "--first", '{"buttons":"A","hold_ms":180}',
+                    "--second", '{"lx":0.9,"hold_ms":180}'])
+                self.assertEqual(code, 0)
+                self.assertEqual(payload, response)
+                send.assert_called_once()
+                call = send.call_args
+                self.assertEqual(call.args[0], "/tmp/restreet-test-ctl.sock")
+                self.assertEqual(call.args[1], {
+                    "cmd": "pair",
+                    "first": {
+                        "buttons": "A", "hold_ms": 180, "lx": 0.0, "ly": 0.0,
+                        "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0},
+                    "second": {
+                        "buttons": "", "hold_ms": 180, "lx": 0.9, "ly": 0.0,
+                        "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0},
+                })
+                self.assertAlmostEqual(call.kwargs["timeout"], 10.18)
+
+                send.reset_mock()
+                send.return_value = {"ok": True}
+                code, payload, _ = run_cli([
+                    "pair", "--session", "dual-cli",
+                    "--first", '{"buttons":"A"}', "--second", '{"lx":0.9}'])
+                self.assertEqual(code, 0)
+                sent = send.call_args.args[1]
+                self.assertEqual(sent["first"]["hold_ms"], 220)
+                self.assertEqual(sent["second"]["hold_ms"], 220)
+
+                send.reset_mock()
+                code, payload, _ = run_cli([
+                    "act", "--session", "dual-cli", "--player", "1",
+                    "--buttons", "A", "--hold-ms", "40"])
+                self.assertEqual(code, 0)
+                self.assertEqual(send.call_args.args[1]["player"], 1)
+                self.assertEqual(send.call_args.args[1]["buttons"], "A")
+
+                send.reset_mock()
+                meta = json.loads(meta_path.read_text())
+                meta["action_deadline_unix"] = S.wall_time() + 0.05
+                meta_path.write_text(json.dumps(meta))
+                code, payload, _ = run_cli([
+                    "pair", "--session", "dual-cli",
+                    "--first", '{"buttons":"A","hold_ms":180}',
+                    "--second", '{"lx":0.9,"hold_ms":180}'])
+                self.assertEqual(code, 1)
+                self.assertIn("exceed", payload["error"])
+                send.assert_not_called()
 
     def test_start_preset_environment_and_immediate_exit(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -1490,6 +2198,7 @@ class SessionCLITests(unittest.TestCase):
         for argv in (
             ["status", "--session", "../x"],
             ["act", "--session", "../x", "--buttons", "Start"],
+            ["pair", "--session", "../x", "--first", "{}", "--second", "{}"],
             ["stop", "--session", "../x"],
             ["observe", "--session", "../x"],
             ["pitch", "--session", "../x"],

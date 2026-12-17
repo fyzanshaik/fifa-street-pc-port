@@ -1,6 +1,7 @@
 # FIFA Street agent environment — experiment proposal
 
-Historical proposal, 11 October 2026. For December results see the
+Historical proposal, 11 October 2026. Start with the current
+[experiment plan](AGENT-EXPERIMENT.md). For December results see the
 [live session CLI](AGENT-PLAY.md) and [coordinate research](AGENT-PITCH-STATE.md).
 The original assessment below predates full offline matches and visible restarts.
 

@@ -232,6 +232,9 @@ python3 scripts/restreet.py start --seconds 600
 ```
 
 Use `observe`, `act`, `status` and `stop` as described in the guide.
+[Two-pad mode](docs/AGENT-PLAY.md#two-virtual-controllers) adds paired
+actions and a local rule-based example. Supervised sessions exclude the
+keyboard. For manual play use the [normal controls](docs/CONTROLS-MACOS.md).
 The [optional pitch reader](docs/AGENT-PLAY.md#read-pitch-coordinates)
 exposes player and ball positions as JSON. It needs a separate build and
 an explicit `--telemetry` session. It can expose off-camera players.
@@ -239,8 +242,9 @@ Keep results separate from agents that use the screen alone.
 A [kickoff test](docs/AGENT-PLAY.md#verify-a-kickoff-pass) verifies a completed
 pass while image capture is suspended. [Match diagnostics](docs/MATCH-STUTTER.md)
 separate audio starvation, presentation gaps and simulation timing. The
-[environment proposal](docs/AGENT-ENVIRONMENT-DESIGN.md) describes future
-human/AI and AI/AI comparisons. Exact replay and model benchmarks remain open.
+[experiment plan](docs/AGENT-EXPERIMENT.md) explains how to measure whether
+a model improves the same local controller. Exact replay and model benchmarks
+remain open.
 
 The [single-agent test](docs/SINGLE-AGENT-INPUT.md) uses an isolated profile,
 the game's own frame capture and one virtual pad. Run the preflight first.
