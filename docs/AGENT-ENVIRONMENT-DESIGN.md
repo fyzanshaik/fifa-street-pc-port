@@ -1,6 +1,8 @@
 # FIFA Street agent environment — experiment proposal
 
-Research and design: 11 October 2026. **Proposed work, not implemented support.**
+Historical proposal, 11 October 2026. For December results see the
+[live session CLI](AGENT-PLAY.md) and [coordinate research](AGENT-PITCH-STATE.md).
+The original assessment below predates full offline matches and visible restarts.
 
 The first playable experiment selected by the owner is a **text/JSON LLM agent
 against FIFA Street's built-in AI**, with video for human review. Later tracks

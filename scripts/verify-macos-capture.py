@@ -74,16 +74,22 @@ def read_regular(path, max_bytes):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             return None, "not_regular"
-        if info.st_size > max_bytes:
+        size = info.st_size
+        if size > max_bytes:
             return None, "too_large"
-        chunks = []
-        remaining = max_bytes + 1
-        while remaining > 0:
+        limit = max_bytes + 1
+        first = os.read(fd, size + 1)
+        if len(first) == size:
+            return first, None
+        chunks = [first]
+        total = len(first)
+        while total < limit:
+            remaining = size + 1 - total if total <= size else limit - total
             chunk = os.read(fd, min(65536, remaining))
             if not chunk:
                 break
             chunks.append(chunk)
-            remaining -= len(chunk)
+            total += len(chunk)
         data = b"".join(chunks)
         if len(data) > max_bytes:
             return None, "too_large"
@@ -267,11 +273,11 @@ def check_session_metadata(directory, interval_ms):
     raise Rejected("malformed_session", "missing_header")
 
 
-def compute_image_stats(payload):
+def compute_image_stats(payload, start=0):
     fnv = FNV_OFFSET
     nonblack = 0
     max_channel = 0
-    for offset in range(0, len(payload), 3):
+    for offset in range(start, len(payload), 3):
         red = payload[offset]
         green = payload[offset + 1]
         blue = payload[offset + 2]
@@ -308,13 +314,13 @@ def inspect_pair(directory, meta_bytes):
     image_height = int(header_match.group(2))
     if image_width > MAX_DIMENSION or image_height > MAX_DIMENSION:
         raise Rejected("malformed_image", "image_too_large")
-    payload = image_bytes[header_match.end():]
-    if len(payload) != image_width * image_height * 3:
+    payload_start = header_match.end()
+    if len(image_bytes) - payload_start != image_width * image_height * 3:
         raise Rejected("malformed_image", "ppm_size_mismatch")
     if image_width != meta["width"] or image_height != meta["height"]:
         raise Rejected("torn_pair", "image_dimensions_mismatch")
 
-    nonblack, max_channel, checksum = compute_image_stats(payload)
+    nonblack, max_channel, checksum = compute_image_stats(image_bytes, payload_start)
     if nonblack != meta["nonblack"]:
         raise Rejected("torn_pair", "nonblack_mismatch")
     if max_channel != meta["max_channel"]:

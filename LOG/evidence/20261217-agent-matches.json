@@ -1,0 +1,234 @@
+{
+  "date_local": "2026-12-17",
+  "machine": "Apple M5 16 GB, macOS 26.7.3, battery",
+  "command": "python3 scripts/restreet.py start --seconds 600 --app <same opt-in candidate> --preset <preset>",
+  "candidate_hashes_from": "20261217-native-startup.json",
+  "setup": "Fresh app, user and cache per run. Hit the Streets, Custom Match, timed 2-minute halves, Easy, adidas Z5 night. Chicago Fire (agent pad 0) vs Chivas USA (built-in CPU). Team arrays in that order.",
+  "observation": "1280x720, 500 ms capture. Scores and statistics read visually from the final panel. Each restart returned to first half. First sample is a 100-second window near kickoff. Whole sample includes menus and starts after launch. External ps monitoring every 0.5 s.",
+  "runs": [
+    {
+      "preset": "normal",
+      "actions": 92,
+      "final_frame": 1011,
+      "score": [
+        0,
+        1
+      ],
+      "shots_on_target": [
+        4,
+        3
+      ],
+      "passes": [
+        4,
+        14
+      ],
+      "possession_pct": [
+        35,
+        65
+      ],
+      "restart_frame": 1086,
+      "reset_score": [
+        0,
+        0
+      ],
+      "reset_clock": "2:00",
+      "result": {
+        "elapsed_seconds": 552.488,
+        "exit_code": 0,
+        "forced_stop": false,
+        "stop_reason": "stop"
+      },
+      "first_sample": {
+        "elapsed_seconds": 100.005,
+        "sample_count": 200,
+        "probe_errors": 0,
+        "rss_mib": {
+          "delta_mib": 50.188,
+          "first": 566.844,
+          "last": 617.031,
+          "max": 656.578,
+          "mean": 605.36,
+          "median": 613.742,
+          "min": 419.719
+        },
+        "cpu_percent": {
+          "first": 274.3,
+          "last": 266.9,
+          "max": 370.3,
+          "mean": 298.762,
+          "median": 292.3,
+          "min": 258.4
+        },
+        "capture": {
+          "first_frame": 361,
+          "last_frame": 560,
+          "samples_observed": 200,
+          "failed_samples": 0,
+          "malformed_reads": 0,
+          "checksum_changes": 199
+        }
+      },
+      "whole_sample": {
+        "elapsed_seconds": 529.006,
+        "sample_count": 1058,
+        "probe_errors": 0,
+        "rss_mib": {
+          "delta_mib": 190.609,
+          "first": 380.281,
+          "last": 570.891,
+          "max": 659.156,
+          "mean": 504.032,
+          "median": 508.188,
+          "min": 318.359
+        },
+        "cpu_percent": {
+          "first": 212.0,
+          "last": 330.2,
+          "max": 381.4,
+          "mean": 287.112,
+          "median": 287.7,
+          "min": 102.0
+        },
+        "capture": {
+          "first_frame": 44,
+          "last_frame": 1101,
+          "samples_observed": 1055,
+          "failed_samples": 0,
+          "malformed_reads": 0,
+          "checksum_changes": 899
+        }
+      }
+    },
+    {
+      "preset": "native",
+      "actions": 95,
+      "final_frame": 1009,
+      "score": [
+        0,
+        1
+      ],
+      "shots_on_target": [
+        0,
+        5
+      ],
+      "passes": [
+        8,
+        10
+      ],
+      "possession_pct": [
+        42,
+        58
+      ],
+      "restart_frame": 1081,
+      "reset_score": [
+        0,
+        0
+      ],
+      "reset_clock": "2:00",
+      "result": {
+        "elapsed_seconds": 563.275,
+        "exit_code": 0,
+        "forced_stop": false,
+        "stop_reason": "stop"
+      },
+      "first_sample": {
+        "elapsed_seconds": 100.002,
+        "sample_count": 200,
+        "probe_errors": 0,
+        "rss_mib": {
+          "delta_mib": -163.891,
+          "first": 716.359,
+          "last": 552.469,
+          "max": 826.719,
+          "mean": 659.365,
+          "median": 643.008,
+          "min": 476.109
+        },
+        "cpu_percent": {
+          "first": 318.2,
+          "last": 311.2,
+          "max": 361.4,
+          "mean": 317.966,
+          "median": 319.45,
+          "min": 236.4
+        },
+        "capture": {
+          "first_frame": 403,
+          "last_frame": 602,
+          "samples_observed": 200,
+          "failed_samples": 0,
+          "malformed_reads": 0,
+          "checksum_changes": 199
+        }
+      },
+      "whole_sample": {
+        "elapsed_seconds": 544.508,
+        "sample_count": 1089,
+        "probe_errors": 0,
+        "rss_mib": {
+          "delta_mib": 184.344,
+          "first": 472.094,
+          "last": 656.438,
+          "max": 825.5,
+          "mean": 587.804,
+          "median": 591.672,
+          "min": 389.547
+        },
+        "cpu_percent": {
+          "first": 214.5,
+          "last": 311.5,
+          "max": 416.8,
+          "mean": 289.13,
+          "median": 294.4,
+          "min": 120.7
+        },
+        "capture": {
+          "first_frame": 34,
+          "last_frame": 1123,
+          "samples_observed": 1089,
+          "failed_samples": 0,
+          "malformed_reads": 0,
+          "checksum_changes": 894
+        }
+      }
+    }
+  ],
+  "control_timing": {
+    "preset": "native",
+    "method": "Adjacent JSONL completion timestamps less current hold_elapsed_ms. One-based actions 19-51 and 53-85, excluding halftime and gaps before each half. Group starts reflect separate reasoning/tool turns. Includes other costs such as explicit release, observation, sleeps, commentary and transport.",
+    "group_starts_after_first": [
+      22,
+      28,
+      29,
+      32,
+      35,
+      41,
+      45,
+      48,
+      58,
+      61,
+      67,
+      70,
+      74,
+      77,
+      82
+    ],
+    "between_groups": {
+      "n": 15,
+      "median_ms": 7848.98,
+      "min_ms": 6025.24,
+      "max_ms": 9640.44
+    },
+    "within_group": {
+      "n": 49,
+      "median_ms": 155.43,
+      "min_ms": 115.97,
+      "max_ms": 287.49
+    }
+  },
+  "limits": [
+    "One run per preset with different play and replays. Neither a causal CPU/RSS estimate nor simulation FPS. RSS differs from physical footprint. No fast-path call counts.",
+    "Normal run predates packet fields in saved action records. Native run logged press and release reads for all 95 actions. Sampler probe error handling and session logging changed between runs.",
+    "Same final score does not establish deterministic play."
+  ]
+}

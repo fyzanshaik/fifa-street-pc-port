@@ -1296,6 +1296,53 @@ hooks on. Those ranges overlap. The runs sampled startup only and did not
 count calls through the hooks. Keep them off by default until matched gameplay
 and memory measurements justify changing that choice.
 
+## Persistent control and two complete offline matches, 17 December 2026
+
+The previous one-shot pad test stopped during the first half. The new
+[tool playbook](../docs/AGENT-PLAY.md) uses a foreground supervisor, private
+control socket, persistent pad, atomic PNG observations and explicit shutdown.
+The host opens a window. No desktop capture, OS input or account was used.
+
+We ran the same linked candidate twice with a fresh isolated profile using
+`python3 scripts/restreet.py start --seconds 600 --app "$candidate" --preset normal`
+and then `--preset native`. Both games completed two two-minute halves at
+adidas Z5 on Easy. Chicago lost 0–1 both times. The first match gave Chicago
+four shots on target, the second zero. The game showed 0–0, first half and
+2:00 on both restarts. The second restart also confirmed one pass and one
+shot on target after a short kickoff sequence. The games exited 0 after
+552.488 and 563.275 seconds with no forced stop. Concurrent start and
+post-exit input were rejected. See [sanitized runs](evidence/20261217-agent-matches.json)
+and [sampling limits](../docs/AGENT-PERFORMANCE.md). No native speedup is
+established. Keep the opt-in defaults unchanged.
+
+The first session logged 92 successful actions. We then added per-action
+packet evidence and corrected pre-bridge exits that could announce success.
+All 95 calls in the second log had consecutive press/release packet pairs
+from 2/3 to 190/191. The supervisor acknowledged each request. The on-screen
+panel independently showed outcomes. Neither verifies deterministic replay.
+
+**Review and checks.** Repeated the five smoke prerequisites listed in
+AGENTS.md and all six playbook fixtures. Results included 9 smoke lifecycle,
+11 pad, 22 supervisor, 18 metrics and 32 Vision checks plus the capture,
+observation and scoreboard fixtures. Observation initially lost a specific
+malformed-session error when the final retry timed out. Fixed precedence and
+added a deterministic test. Malformed process probes now preserve unknown exit
+status. Neutral acknowledgements no longer imply driver reads.
+
+The initial OCR heuristic misread Quit to Match Setup on a results panel.
+After the fix, local Vision recognized both final panels as post-match and both
+halftime menus as pause. The parser correctly reported CHI 0–0 CHV at 0:48
+and abstained on missing digits and distorted team text. Read the image to
+verify every selection. In a synthetic verifier check on the same Mac, one
+warmed `inspect_pair` per revision with tracemalloc around the call, fixture
+setup excluded, used 5,536,940 peak traced bytes at c8b9eb8 and 2,767,456
+after removal of the chunk join and RGB copy. Controller tests after the
+observation error fix were offline. The matches used the earlier retry logic.
+
+The [state and timing study](../docs/AGENT-PITCH-STATE.md) records long gaps
+between decisions and the next research gate. Validate a coherent player and
+ball snapshot through one pass before attempting a local tactical controller.
+
 ## Next work
 
 - Use the installed app for a manual match, then validate save/reload, longer

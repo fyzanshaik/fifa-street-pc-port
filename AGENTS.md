@@ -68,8 +68,9 @@ Normal play is unbounded. Keep live diagnostics serialized under one operator.
 Unattended testing requires explicit permission. The owner authorized it for
 the current December overnight work only, with isolated saves, local capture,
 offline play and virtual input. Avoid sign-ins, agreements and network modes.
-Keep benchmarks and heavy builds out of manual comparisons. Announce the time limit. Stop only the process you launched,
-gracefully, and preserve its actual exit status. Avoid OS window automation.
+Keep benchmarks and heavy builds out of manual comparisons. Announce the time
+limit. Stop only the process you launched, gracefully, and preserve its actual
+exit status. Avoid OS window automation.
 
 ## Repeatable agent smoke check
 
@@ -104,13 +105,22 @@ this check. Normal play still uses human controls.
 
 ## Playing an isolated offline match
 
-The smoke check ends at startup. For a longer authorized run, follow the
-[observed five-a-side route](docs/SINGLE-AGENT-INPUT.md#offline-five-a-side-route)
-using guest captures. Confirm the selected menu item, team, player marker and
-match clock. Wait through stale displays and loading screens. Stop on unknown
-dialogs. Use pause statistics to check game outcomes independently of driver
-packets. Record the actual game exit, timing, mode and limits of each run.
-A partial match confirms control only for the observed conditions.
+For an authorized match, use the [tool playbook](docs/AGENT-PLAY.md).
+Run its offline checks first. Keep `python3 scripts/restreet.py start --seconds 600`
+in the foreground with a retained process handle. Use a separate shell tool for
+`status`, `observe`, `act` and `stop`, each with `--session ID`. Read the returned
+PNG with the local image viewer. The game opens a window but needs no desktop
+automation. Use the latest frame index with `observe --after` and inspect each
+menu before pressing a button. Never use an OCR hint to authorize an action.
+
+A verified short route uses Hit the Streets → Custom Match → two-minute
+halves. Decline saving settings. Check the selected side, possession, team
+colors and direction of play after kickoff and halftime. Verify the final
+panel before selecting Restart Match. Confirm the reset score and clock.
+Check the child exit after stopping. Keep raw captures and private profile
+data in ignored session storage. A successful reset does not establish
+determinism. The [default five-a-side route](docs/SINGLE-AGENT-INPUT.md#offline-five-a-side-route)
+remains available.
 
 ## Preserve the validated configuration
 

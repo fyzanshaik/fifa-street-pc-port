@@ -1,7 +1,7 @@
 # Single-agent input (`agent-cpu`) — experimental report
 
-Status: **One offline five-a-side match played through the virtual pad on
-Apple Silicon.** The short smoke test verifies a different, narrower property.
+Status: **A full [custom match and restart](AGENT-PLAY.md) and a partial
+five-a-side match have been played through the virtual pad on Apple Silicon.** The short smoke test verifies a different, narrower property.
 See the [observed route](#offline-five-a-side-route) for gameplay evidence.
 
 ## Repeating the check
@@ -213,6 +213,6 @@ established which transitions require input on every launch.
 - Frame 361 showed play resumed at 2:22. The process exited 0 before the
   deadline, with last recorded frame 373. No game images are published.
 
-This was a visually guided partial match. A repeat run, persistent connection,
-disconnect during play, structured score and phase checks, a full match and
-reset remain separate validation steps.
+This was the initial partial match. A later [custom match](AGENT-PLAY.md)
+used a persistent connection and reached the final score and restart. See
+[the engineering record](../LOG/PROGRESS.md) for results and limits.

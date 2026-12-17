@@ -9,6 +9,7 @@ No game, SDK, network or real capture logs are used.
 Usage: python3 scripts/test-macos-capture-verifier.py
 """
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -17,6 +18,9 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verify-macos-capture.py")
 WIDTH = 4
@@ -469,7 +473,52 @@ def test_path_failures_and_usage():
     check(result.returncode == 2, f"usage: exit {result.returncode}")
 
 
+def test_read_regular_edges():
+    spec = importlib.util.spec_from_file_location("verify_macos_capture", CLI)
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    with with_dir() as raw:
+        root = Path(raw)
+        content = bytes(range(256)) * 3
+        path = root / "data.bin"
+        path.write_bytes(content)
+        data, error = verifier.read_regular(path, len(content))
+        check(data == content and error is None and isinstance(data, bytes),
+              "read_regular: exact file bytes")
+        data, error = verifier.read_regular(path, len(content) - 1)
+        check(data is None and error == "too_large", "read_regular: oversize rejected")
+        data, error = verifier.read_regular(root / "missing.bin", 8)
+        check(data is None and error == "missing", "read_regular: missing rejected")
+        fifo = root / "fifo"
+        os.mkfifo(fifo)
+        data, error = verifier.read_regular(fifo, 8)
+        check(data is None and error == "not_regular", "read_regular: fifo rejected")
+
+        real_read = os.read
+        with mock.patch.object(verifier.os, "read",
+                               side_effect=lambda fd, n: real_read(fd, min(n, 7))):
+            data, error = verifier.read_regular(path, len(content))
+        check(data == content and error is None, "read_regular: short reads handled")
+
+        real_fstat = os.fstat
+
+        def shortened_fstat(fd):
+            info = real_fstat(fd)
+            return SimpleNamespace(st_mode=info.st_mode, st_size=10)
+
+        with mock.patch.object(verifier.os, "fstat", side_effect=shortened_fstat):
+            data, error = verifier.read_regular(path, len(content))
+            check(data == content and error is None, "read_regular: growth handled")
+            data, error = verifier.read_regular(path, 32)
+            check(data is None and error == "too_large", "read_regular: growth oversize rejected")
+
+        stats = verifier.compute_image_stats(b"P6" + content, 2)
+        check(stats == verifier.compute_image_stats(content),
+              "compute_image_stats: offset matches full bytes")
+
+
 CASES = [
+    test_read_regular_edges,
     test_valid_stream,
     test_continuation_after_existing_baseline,
     test_stale_existing_pair,

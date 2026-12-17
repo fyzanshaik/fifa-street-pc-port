@@ -15,7 +15,7 @@ ancestry difference.
 | Windows build automation | Took the installer workflow and BuildSetup from `0b554e3`, including `6969748`. Use Release output when present and hash the CI-built runtime pairs before packaging. Source inventory and actionlint passed. Windows packaging still needs a Windows run. |
 | Mac renderer | The fourth SDK patch preserves the upstream Vulkan texture-size fix as shipped in `df5f8ef`. All 384 translator cases pass. The [test evidence](../LOG/evidence/macos-vulkan-texture-fetch.json) includes a failing control. A title screen alone cannot confirm the affected UI rendering. |
 | Native copy and fill | Adapted the three memory hooks from `cf5203c` with conservative bounds and [two opt-ins](BUILDING-MACOS.md#experimental-memory-routines). Real headers, stub originals and a separate linked game module checked. Keep disabled until controlled in-game comparison. |
-| Agent checks | The [live probe](../AGENTS.md#repeatable-agent-smoke-check) provides a fresh profile, frame validation and a single input sequence. Read the [engineering record](../LOG/PROGRESS.md) for actual outcomes. |
+| Agent checks | The [live probe](../AGENTS.md#repeatable-agent-smoke-check) provides a fresh profile, frame validation and a single input sequence. The [session CLI](AGENT-PLAY.md) has also completed a timed offline match and restart. |
 | Capture overhead | Reuse image and PPM buffers, pack RGB and measure color statistics together, then hash the packed rows. See the [measured CPU savings and SDK follow-ups](MACOS-PERF-AUDIT-2026-12.md). This path is idle in normal play. |
 
 ## Upstream changes held back
@@ -48,11 +48,10 @@ online launcher code, superseding the October source inventory.
    and inline save/restore helpers. Require concurrent module unload tests
    before removing locks. Test adaptive resolve separately for visual
    correctness under MoltenVK. Preserve Full readback, clocks and pacing.
-3. **Game observation** — Verify a visible menu transition, then confirm one
-   controller on the intended team and a CPU opponent. Validate score, clock,
-   phase, ball and controlled player against annotated transitions. Reject stale
-   observations. See [environment gates](AGENT-ENVIRONMENT-DESIGN.md#10-first-implementation-milestone-and-acceptance-gates).
-4. **Match execution** — Run a bounded scripted policy, validate movement,
-   pass, shoot, release, terminal outcome and reset, then attempt one supervised
-   JSON model match. Repeat with identical starting conditions and recorded
-   actions before drawing any conclusion about determinism.
+3. **Game observation** — One agent-controlled custom match reached full
+   time and a visible reset. Check OCR against more teams, venues, lighting
+   and score changes. Measure missing or incorrect readings. Validate ball
+   and player positions separately.
+4. **Match execution** — Exercise disconnect and recovery, record starting
+   conditions and compare repeated action sequences. Keep wall-time and
+   simulation-time measurements separate. Model evaluation remains open.

@@ -33,7 +33,7 @@ reproducible Mac game is the foundation.
 | Distribution | Source-build preview; no downloadable Mac game binary |
 | Performance | About 25 distinct displayed outputs/sec in late main-menu diagnostics; sustained 60 FPS unverified |
 | Intel Macs | Untested |
-| AI benchmarks | A live smoke test checks the renderer and one virtual controller. Model matches and deterministic replay remain open. |
+| AI benchmarks | [One full agent-controlled offline match and restart](docs/AGENT-PLAY.md) verified. Deterministic replay and model comparisons remain open. |
 
 Tested on an **Apple M5 MacBook, 16 GB RAM, macOS 26.6.2**. Save/reload, every
 mode, multiple controllers and background/display transitions are not fully validated. See the
@@ -216,21 +216,24 @@ failed experiments and limits. The [Mac checkpoints](docs/MACOS-CHECKPOINTS.md)
 track the upstream backports and performance experiments. Occasional slowdown
 remains unexplained.
 
-## Future: agentic game benchmarks
+## Play from a shell or agent
 
-The aim is to run human/AI and AI/AI matches, compare decision latency and game
-outcomes, and make evaluations repeatable. Experimental frame capture and
-virtual-controller seams have enabled a [partial offline match](docs/SINGLE-AGENT-INPUT.md#offline-five-a-side-route)
-with a virtual pad against the CPU on Apple Silicon.
+A tool-driven agent completed both halves of an offline custom match against
+the CPU, inspected the final score and restarted at 0–0. The experimental
+[play guide](docs/AGENT-PLAY.md) covers setup, safe controls, and how to
+check a result. The app opens a real window. Inputs and observations use the
+game's virtual controller and renderer directly.
 
-The next work is to validate an observation/action loop, define reset and scoring
-rules, then integrate decision APIs and run measured comparisons. **No model
-integration, deterministic evaluation environment or end-to-end AI benchmark is
-claimed today.**
+After the offline checks, launch a fresh session for up to ten minutes.
+Leave this command running and use the returned session ID from another shell.
 
-The [environment design proposal](docs/AGENT-ENVIRONMENT-DESIGN.md) starts with
-a text/JSON agent against the built-in AI and records the observation, input,
-reset and timing work needed before repeatable evaluations.
+```sh
+python3 scripts/restreet.py start --seconds 600
+```
+
+Use `observe`, `act`, `status` and `stop` as described in the guide. The
+[environment proposal](docs/AGENT-ENVIRONMENT-DESIGN.md) describes future
+human/AI and AI/AI comparisons. Exact replay and model benchmarks remain open.
 
 The [single-agent test](docs/SINGLE-AGENT-INPUT.md) uses an isolated profile,
 the game's own frame capture and one virtual pad. Run the preflight first.
@@ -253,6 +256,8 @@ verify team assignment, in-match movement or score.
 | [Controls](docs/CONTROLS-MACOS.md) | Keyboard reference and customization |
 | [Validation status](docs/STATUS.md) | Verified behavior and remaining gaps |
 | [Progress and diagnostics](LOG/PROGRESS.md) | Findings, measurements, failed approaches and lessons |
+| [Agent playbook](docs/AGENT-PLAY.md) | Launch, observe, control, restart and measure a match |
+| [Coordinate research](docs/AGENT-PITCH-STATE.md) | Measured control delays and proposed image-free observations |
 | [Agent instructions](AGENTS.md) | Workflow, validation and mistakes to avoid |
 
 ## Windows support

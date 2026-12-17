@@ -86,7 +86,8 @@ Intermittent slowdown remains under investigation. See the
 | Save/reload, every mode, multiple controllers, long sessions | Not fully verified |
 | Intel Mac | Untested |
 | Live agent smoke test | Observed changing 1280×720 captures, one virtual pad polled through release, slot 1 refused and exit 0 |
-| Agentic model matches / deterministic evaluations | Future work; local control/capture tools are experimental |
+| [Tool-driven offline play](AGENT-PLAY.md) | Two complete timed matches, both score panels and both restarts verified. Both children exited 0. |
+| Model comparisons and deterministic replay | Open. [Coordinate-based state and control](AGENT-PITCH-STATE.md) is a proposal. |
 
 Use [BUILDING-MACOS.md](BUILDING-MACOS.md) for installation and
 [CONTROLS-MACOS.md](CONTROLS-MACOS.md) for keys. The single consolidated
