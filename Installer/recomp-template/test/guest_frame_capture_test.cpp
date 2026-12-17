@@ -574,6 +574,64 @@ int main() {
     CHECK(StatsEqual(stats, sentinel));
   }
 
+  // 16. Cooperative pause opt-in: only exact "1" enables it; sentinel files
+  //     follow the documented pause.request / pause.ack protocol atomically.
+  {
+    CHECK(!fc::ParseAllowPause(nullptr));
+    CHECK(fc::ParseAllowPause("1"));
+    const char* not_opt_in[] = {"", "0", "2", "true", "TRUE", " 1", "1 ", "01",
+                                "1\n", "yes"};
+    for (const char* value : not_opt_in) {
+      CHECK(!fc::ParseAllowPause(value));
+    }
+    CHECK(fc::FormatPauseAck(0) == "paused next_frame=0\n");
+    CHECK(fc::FormatPauseAck(42) == "paused next_frame=42\n");
+    CHECK(fc::FormatPauseAck(std::numeric_limits<uint64_t>::max()) ==
+          "paused next_frame=18446744073709551615\n");
+
+    const std::string unique =
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / ("restreet-pause-test-" + unique);
+    std::error_code error;
+    std::filesystem::remove_all(dir, error);
+    CHECK(std::filesystem::create_directories(dir, error));
+
+    const std::filesystem::path request = dir / fc::kPauseRequestFilename;
+    const std::filesystem::path ack = dir / fc::kPauseAckFilename;
+
+    CHECK(!fc::PauseRequested(dir));
+    CHECK(fc::AtomicWriteText(request, ""));
+    CHECK(fc::PauseRequested(dir));
+
+    CHECK(fc::PublishPauseAck(dir, 0));
+    CHECK(ReadFile(ack) == "paused next_frame=0\n");
+    CHECK(!std::filesystem::exists(dir / "pause.ack.tmp"));
+
+    // Republishing replaces the ack atomically and leaves no temp file.
+    CHECK(fc::PublishPauseAck(dir, 123456789));
+    CHECK(ReadFile(ack) == "paused next_frame=123456789\n");
+    CHECK(!std::filesystem::exists(dir / "pause.ack.tmp"));
+
+    // RemovePauseAck removes once and is idempotent when already absent.
+    CHECK(fc::RemovePauseAck(dir));
+    CHECK(!std::filesystem::exists(ack));
+    CHECK(fc::RemovePauseAck(dir));
+
+    CHECK(std::filesystem::remove(request, error));
+    CHECK(!fc::PauseRequested(dir));
+
+    // I/O failures fail safely: a missing parent cannot be written and leaves
+    // no temp file; ack removal reports absence for a missing directory.
+    const std::filesystem::path missing = dir / "missing";
+    CHECK(!fc::PauseRequested(missing));
+    CHECK(!fc::PublishPauseAck(missing, 7));
+    CHECK(!std::filesystem::exists(missing));
+    CHECK(fc::RemovePauseAck(missing));
+
+    std::filesystem::remove_all(dir, error);
+  }
+
   if (g_failures == 0) {
     std::printf("All guest-frame capture behavioral tests passed\n");
     return 0;

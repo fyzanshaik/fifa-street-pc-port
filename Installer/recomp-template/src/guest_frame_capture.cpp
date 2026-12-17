@@ -139,14 +139,42 @@ void GuestFrameCapture::RunContinuous(std::stop_token stop_token) {
   bool last_ok = false;
   rex::ui::RawImage capture_image;
 
+  // Pause handling is off unless continuous mode has the exact
+  // RESTREET_CAPTURE_ALLOW_PAUSE=1 opt-in. See guest_frame_capture_core.h for
+  // the companion CLI protocol around pause.request / pause.ack.
+  const bool allow_pause =
+      fc::ParseAllowPause(std::getenv("RESTREET_CAPTURE_ALLOW_PAUSE"));
+  // Never capture while an acknowledgement from a previous run remains.
+  bool clear_ack = allow_pause;
+  bool paused = false;
   while (!stop_token.stop_requested()) {
-    // Sleep to the next deadline in small slices so Stop() joins promptly even
-    // with a multi-second interval.
-    while (!stop_token.stop_requested() && std::chrono::steady_clock::now() < next) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (clear_ack) {
+      if (!fc::RemovePauseAck(directory_)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
+      clear_ack = false;
     }
-    if (stop_token.stop_requested()) {
-      break;
+    // Only acknowledge between completed capture attempts. A failed publish
+    // keeps the worker quiescent until the requester retries or gives up.
+    if (allow_pause && fc::PauseRequested(directory_)) {
+      if (!paused && fc::PublishPauseAck(directory_, count)) {
+        paused = true;
+        REXLOG_INFO("Frame capture: paused before next frame {}", count);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      continue;
+    }
+    if (paused) {
+      paused = false;
+      clear_ack = true;
+      next = std::chrono::steady_clock::now();
+      continue;
+    }
+    // Short sleeps keep stop and pause responsive at long capture intervals.
+    if (std::chrono::steady_clock::now() < next) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      continue;
     }
 
     const double elapsed =
@@ -175,6 +203,12 @@ void GuestFrameCapture::RunContinuous(std::stop_token stop_token) {
     if (next <= now) {
       next = now + interval;
     }
+  }
+
+  if (allow_pause) {
+    // Best-effort, non-blocking cleanup so shutdown stays responsive even if
+    // the capture directory has become unwritable.
+    fc::RemovePauseAck(directory_);
   }
 
   std::ostringstream summary;

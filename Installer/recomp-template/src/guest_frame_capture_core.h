@@ -20,6 +20,7 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,49 @@ namespace restreet::frame_capture {
 inline constexpr int kMinCaptureIntervalMs = 250;
 inline constexpr int kMaxCaptureIntervalMs = 10000;
 inline constexpr int kDefaultCaptureIntervalMs = 1000;
+
+// Cooperative pause protocol for continuous capture (opt-in only).
+//
+// Companion CLI protocol, all files private to RESTREET_CAPTURE_DIR:
+//   * Opt-in: RESTREET_CAPTURE_ALLOW_PAUSE must be exactly "1" and continuous
+//     mode must be active (RESTREET_CAPTURE_INTERVAL_MS set). Any other value,
+//     the fixed schedule, or continuous mode without it ignores the sentinel
+//     and never creates, reads or removes pause files.
+//   * Request: create the regular file "pause.request" in the capture directory
+//     (contents are ignored). The worker notices it at a safe point between
+//     frames, skips all CaptureGuestOutput readback, encoding and capture-file
+//     writes, and atomically publishes "pause.ack" via a sibling temp rename.
+//   * Ack: "pause.ack" contains exactly one ASCII line:
+//         paused next_frame=<N>\n
+//     where N is the next capture index the worker would attempt; frames
+//     0..N-1 have already finished capture attempts (N=0 means none yet).
+//     Wait for pause.ack to exist before assuming the worker is quiescent.
+//   * Resume: remove "pause.request". The worker removes "pause.ack" BEFORE it
+//     resumes capturing. Removing pause.ack yourself is not required and must
+//     not be used as a resume signal.
+//   * Cleanup: on worker shutdown pause.ack is also removed. I/O failures while
+//     writing/removing ack keep the worker safely paused (or skip pause) rather
+//     than crashing or resuming with a stale ack.
+inline constexpr const char* kPauseRequestFilename = "pause.request";
+inline constexpr const char* kPauseAckFilename = "pause.ack";
+
+// Returns true only for the exact opt-in text "1"; null, empty, whitespace,
+// "true", "01" and all other values disable pause handling.
+inline bool ParseAllowPause(const char* value) {
+  return value != nullptr && std::strcmp(value, "1") == 0;
+}
+
+inline std::string FormatPauseAck(uint64_t next_frame_index) {
+  return "paused next_frame=" + std::to_string(next_frame_index) + "\n";
+}
+
+// True only when pause.request exists. Any filesystem error is treated as "not
+// requested" so a broken sentinel cannot wedge capture.
+inline bool PauseRequested(const std::filesystem::path& directory) {
+  std::error_code error;
+  const bool present = std::filesystem::exists(directory / kPauseRequestFilename, error);
+  return !error && present;
+}
 
 // Parses RESTREET_CAPTURE_INTERVAL_MS. Returns false when `value` is null (the
 // variable is unset), so the caller keeps the fixed schedule. When it is set,
@@ -102,6 +146,35 @@ inline bool AtomicWriteFile(const std::filesystem::path& target, const std::vect
 
 inline bool AtomicWriteText(const std::filesystem::path& target, const std::string& text) {
   return AtomicWriteFile(target, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+}
+
+// Atomically replaces pause.ack with the quiescent acknowledgement. Returns
+// false (leaving no partial ack) on any I/O error; the caller stays paused and
+// retries while pause.request remains.
+inline bool PublishPauseAck(const std::filesystem::path& directory,
+                            uint64_t next_frame_index) {
+  return AtomicWriteText(directory / kPauseAckFilename,
+                         FormatPauseAck(next_frame_index));
+}
+
+// Removes pause.ack. Returns true when the ack is gone, including when it was
+// already absent; a remaining/unremovable file is reported as false so the
+// worker refuses to resume with a stale ack.
+inline bool RemovePauseAck(const std::filesystem::path& directory) {
+  const std::filesystem::path ack = directory / kPauseAckFilename;
+  std::error_code remove_error;
+  std::filesystem::remove(ack, remove_error);
+  if (!remove_error) {
+    return true;
+  }
+  std::error_code status_error;
+  const std::filesystem::file_status status =
+      std::filesystem::symlink_status(ack, status_error);
+  if (!status_error && !std::filesystem::exists(status)) {
+    return true;
+  }
+  return status_error == std::make_error_code(std::errc::no_such_file_or_directory) &&
+         !std::filesystem::exists(status);
 }
 
 // R8G8B8X8 image as documented for rex::ui::RawImage: tightly packed RGBA/X
