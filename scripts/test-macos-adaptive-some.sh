@@ -435,6 +435,25 @@ static void TestSomeDecisionLogic() {
 
   {
     ResetSomeCvars();
+    CommandProcessor cp;
+    const auto key = MakeKey(kDefaultAddress, kLargeLength);
+    g_readback_some_refresh_sporadic = false;
+    auto decision = cp.DecideSomeRefresh(key, kDefaultAddress, kLargeLength, 5);
+    Check(!decision.refresh, "large resolve intentionally skipped");
+    cp.OnGuestInvalidatedRange(kDefaultAddress, 4);
+    cp.NoteSomeRangeSkipped(key);
+    decision = cp.DecideSomeRefresh(key, kDefaultAddress, kLargeLength, 6);
+    Check(decision.refresh && decision.sync, "write between skip and note causes sync");
+    for (uint32_t i = 1; i <= 400; ++i) {
+      cp.DecideSomeRefresh(i, 4096 * i, kSmallLength, i + 6);
+      cp.NoteSomeRangeRefreshed(i);
+    }
+    Check(cp.some_ranges_.size() == 256 && !cp.some_ranges_.contains(key),
+          "guest invalidation scan is bounded and oldest range is pruned");
+  }
+
+  {
+    ResetSomeCvars();
     g_readback_some_skip_addrs = "1282B000";
     g_readback_some_sync_addrs = "1282B000";
     CommandProcessor cp;

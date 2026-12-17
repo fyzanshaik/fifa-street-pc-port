@@ -41,12 +41,12 @@ inline constexpr uint32_t kFencePointerOffset = 11024;
 // True only when [address, address + size) is a non-wrapping range inside
 // ordinary guest RAM or one of the upper 32-bit guest views, never the
 // zero page, the 0x7F000000..0x7FFFFFFF MMIO gap, or straddling the
-// 0xE0000000 physical alias shift.
+// 0xE0000000 physical alias shift. The top 3 MiB are unmapped.
 inline bool GuestReadableRange(uint32_t address, uint32_t size) {
   if (size == 0) return false;
   const uint64_t begin = address;
   const uint64_t end = begin + static_cast<uint64_t>(size);
-  if (end > 0x100000000ull) return false;
+  if (end > 0xFFD00000ull) return false;
   if (begin < 0x00010000ull) return false;
   if (begin < 0x7F000000ull) return end <= 0x7F000000ull;
   if (begin < 0x80000000ull) return false;
@@ -88,7 +88,12 @@ inline uint64_t ComputeLimitFramerateSleepNs(bool enabled, uint64_t start, uint6
 // the guarded polls, Observe returns the 200 us backoff for each further poll.
 class FenceSpinBackoff {
  public:
-  uint64_t Observe(uint32_t wait_ctx, bool readable, uint32_t fence_word) {
+  uint64_t Observe(uint32_t wait_ctx, bool readable, uint32_t fence_word,
+                   uint32_t wait_start = 0) {
+    if (wait_start != last_wait_start_) {
+      have_sample_ = false;
+      last_wait_start_ = wait_start;
+    }
     if (!readable) {
       last_wait_ctx_ = wait_ctx;
       have_sample_ = false;
@@ -119,6 +124,7 @@ class FenceSpinBackoff {
   }
 
  private:
+  uint32_t last_wait_start_ = 0;
   uint32_t last_wait_ctx_ = 0;
   uint32_t last_fence_word_ = 0;
   uint32_t consecutive_polls_ = 0;

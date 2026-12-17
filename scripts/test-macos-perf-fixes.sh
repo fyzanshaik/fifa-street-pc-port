@@ -112,9 +112,9 @@ check(
 check(
     "P0-C1 PosixThread stores requested_priority_ and applies it at entry",
     "requested_priority_.store(new_priority, std::memory_order_relaxed);" in posix
-    and "SetCurrentThreadPriority(thread->handle_.requested_priority_.load(std::memory_order_relaxed));"
+    and "thread->handle_.ApplyRequestedPriority();"
     in posix
-    and posix.find("SetCurrentThreadPriority(thread->handle_.requested_priority_.load")
+    and posix.find("thread->handle_.ApplyRequestedPriority")
     < posix.find("start_routine();"),
 )
 check(
@@ -305,7 +305,15 @@ int main() {
     std::atomic<int> self_relative{-1};
   };
 
-  for (const PriorityCase& c : cases) {
+  using Priorities = rex::thread::ThreadPriority;
+  const PriorityCase thread_cases[] = {
+      {Priorities::kLowest, QOS_CLASS_BACKGROUND},
+      {Priorities::kBelowNormal, QOS_CLASS_UTILITY},
+      {Priorities::kNormal, QOS_CLASS_DEFAULT},
+      {Priorities::kAboveNormal, QOS_CLASS_USER_INITIATED},
+      {Priorities::kHighest, QOS_CLASS_USER_INTERACTIVE},
+  };
+  for (const PriorityCase& c : thread_cases) {
     auto outcome = std::make_shared<SpawnedOutcome>();
     rex::thread::Thread::CreationParameters params;
     params.create_suspended = true;
@@ -313,7 +321,7 @@ int main() {
       const QosObservation entry = CurrentQos();
       outcome->entry_qos.store(static_cast<int>(entry.qos), std::memory_order_relaxed);
       outcome->entry_relative.store(entry.relative, std::memory_order_relaxed);
-      rex::thread::Thread::GetCurrentThread()->set_priority(-1);
+      rex::thread::Thread::GetCurrentThread()->set_priority(Priorities::kBelowNormal);
       const QosObservation self = CurrentQos();
       outcome->self_qos.store(static_cast<int>(self.qos), std::memory_order_relaxed);
       outcome->self_relative.store(self.relative, std::memory_order_relaxed);
@@ -340,6 +348,28 @@ int main() {
                   static_cast<unsigned>(outcome->entry_qos.load()),
                   static_cast<unsigned>(outcome->self_qos.load()));
     Check(pass, label);
+  }
+
+  {
+    auto ready = std::make_shared<std::atomic<bool>>(false);
+    auto change = std::make_shared<std::atomic<bool>>(false);
+    auto got = std::make_shared<std::atomic<int>>(-1);
+    auto thread = rex::thread::Thread::Create({}, [ready, change, got]() {
+      ready->store(true);
+      while (!change->load()) rex::thread::Sleep(std::chrono::milliseconds(1));
+      rex::thread::Sleep(std::chrono::milliseconds(1));
+      got->store(static_cast<int>(CurrentQos().qos));
+    });
+    for (int i = 0; thread && !ready->load() && i < 2000; ++i) {
+      rex::thread::Sleep(std::chrono::milliseconds(1));
+    }
+    if (thread) thread->set_priority(Priorities::kAboveNormal);
+    change->store(true);
+    Check(thread && ready->load() &&
+          rex::thread::Wait(thread.get(), false, std::chrono::seconds(5)) ==
+              rex::thread::WaitResult::kSuccess &&
+          got->load() == static_cast<int>(QOS_CLASS_USER_INITIATED),
+          "running target applies a cross-thread request at its next sleep");
   }
 
   Check(rex::g_log_lookups == 0,

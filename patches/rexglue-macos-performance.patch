@@ -270,7 +270,7 @@ index a0a178d..67ebcab 100644
      // Okay, let's loop through XMA contexts to find ones we need to decode!
      bool did_work = false;
 diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
-index 010fb2e..f8961a8 100644
+index 010fb2e..1869fef 100644
 --- a/src/core/threading_posix.cpp
 +++ b/src/core/threading_posix.cpp
 @@ -29,6 +29,7 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
@@ -281,11 +281,24 @@ index 010fb2e..f8961a8 100644
  #endif
  #include <sys/syscall.h>
  #include <sys/time.h>
-@@ -183,6 +184,32 @@ uint32_t current_thread_system_id() {
+@@ -183,6 +184,45 @@ uint32_t current_thread_system_id() {
  #endif
  }
 
 +#if defined(__APPLE__)
++// Thread::set_priority uses POSIX ThreadPriority constants. The direct
++// worker helper instead takes signed relative priorities from -2 to +2.
++static int RelativeMacPriority(int priority) {
++  switch (priority) {
++    case ThreadPriority::kLowest: return -2;
++    case ThreadPriority::kBelowNormal: return -1;
++    case ThreadPriority::kNormal: return 0;
++    case ThreadPriority::kAboveNormal: return 1;
++    case ThreadPriority::kHighest: return 2;
++    default: return 0;
++  }
++}
++
 +static qos_class_t MapPriorityToMacQoS(int priority) {
 +  if (priority >= 2) {
 +    return QOS_CLASS_USER_INTERACTIVE;
@@ -314,20 +327,63 @@ index 010fb2e..f8961a8 100644
  void MaybeYield() {
    sched_yield();
    __sync_synchronize();
-@@ -843,6 +870,12 @@ class PosixCondition<Thread> : public PosixConditionBase {
+@@ -192,7 +232,10 @@ void SyncMemory() {
+   __sync_synchronize();
+ }
 
++static void ApplyPendingMacPriority();
++
+ void Sleep(std::chrono::microseconds duration) {
++  ApplyPendingMacPriority();
+   timespec rqtp = DurationToTimeSpec(duration);
+   timespec rmtp = {};
+   auto p_rqtp = &rqtp;
+@@ -666,6 +709,9 @@ class PosixCondition<Thread> : public PosixConditionBase {
+       return false;
+     }
+     if (params.initial_priority != 0) {
++#if defined(__APPLE__)
++      requested_priority_.store(RelativeMacPriority(params.initial_priority), std::memory_order_relaxed);
++#else
+       sched_param sched{};
+       sched.sched_priority = params.initial_priority + 1;
+       if (pthread_attr_setschedpolicy(&attr, SCHED_FIFO) != 0) {
+@@ -676,6 +722,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+         pthread_attr_destroy(&attr);
+         return false;
+       }
++#endif
+     }
+     if (pthread_create(&thread_, &attr, ThreadStartRoutine, start_data) != 0) {
+       pthread_attr_destroy(&attr);
+@@ -841,8 +888,26 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     return param.sched_priority;
+   }
+
++#if defined(__APPLE__)
++  // Darwin only lets the target set its own QoS. Consume requests at entry,
++  // or at the next wait for changes made by a different running thread.
++  void ApplyRequestedPriority() {
++    constexpr int kNoRequest = 3;  // outside the normalized -2..2 range
++    if (requested_priority_.load(std::memory_order_relaxed) == kNoRequest) return;
++    const int value = requested_priority_.exchange(kNoRequest, std::memory_order_relaxed);
++    if (value != kNoRequest) SetCurrentThreadPriority(value);
++  }
++#endif
++
    void set_priority(int new_priority) {
      WaitStarted();
 +#if defined(__APPLE__)
++    new_priority = RelativeMacPriority(new_priority);
 +    requested_priority_.store(new_priority, std::memory_order_relaxed);
 +    if (pthread_equal(thread_, pthread_self())) {
-+      SetCurrentThreadPriority(new_priority);
++      ApplyRequestedPriority();
 +    }
 +#else
      sched_param param{};
      param.sched_priority = new_priority;
      int result = pthread_setschedparam(thread_, SCHED_FIFO, &param);
-@@ -859,6 +892,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+@@ -859,6 +924,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
            break;
        }
      }
@@ -335,7 +391,7 @@ index 010fb2e..f8961a8 100644
    }
 
    void QueueUserCallback(std::function<void()> callback) {
-@@ -1053,6 +1087,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+@@ -1053,6 +1119,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
    mutable std::condition_variable state_signal_;
    std::deque<std::function<void()>> user_callbacks_;
    std::atomic<bool> has_pending_user_callbacks_{false};
@@ -343,18 +399,48 @@ index 010fb2e..f8961a8 100644
  #if REX_PLATFORM_ANDROID
    // Name accessible via name() on Android before API 26 which added
    // pthread_getname_np.
-@@ -1447,6 +1482,9 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
+@@ -1071,6 +1138,13 @@ PosixWaitHandle::~PosixWaitHandle() = default;
+
+ thread_local PosixCondition<Thread>* current_thread_condition_ = nullptr;
+
++static void ApplyPendingMacPriority() {
++#if defined(__APPLE__)
++  if (current_thread_condition_) current_thread_condition_->ApplyRequestedPriority();
++#endif
++}
++
++
+ bool DispatchCurrentThreadUserCallback() {
+   if (!current_thread_condition_) {
+     Thread::GetCurrentThread();
+@@ -1165,6 +1239,7 @@ template <>
+ PosixConditionHandle<Thread>::PosixConditionHandle(pthread_t thread) : handle_(thread) {}
+
+ WaitResult Wait(WaitHandle* wait_handle, bool is_alertable, std::chrono::milliseconds timeout) {
++  ApplyPendingMacPriority();
+   auto posix_wait_handle = dynamic_cast<PosixWaitHandle*>(wait_handle);
+   if (posix_wait_handle == nullptr) {
+     return WaitResult::kFailed;
+@@ -1225,6 +1300,7 @@ WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal, WaitHandle* wait_han
+ std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[], size_t wait_handle_count,
+                                            bool wait_all, bool is_alertable,
+                                            std::chrono::milliseconds timeout) {
++  ApplyPendingMacPriority();
+   std::vector<PosixConditionBase*> conditions;
+   conditions.reserve(wait_handle_count);
+   for (size_t i = 0u; i < wait_handle_count; ++i) {
+@@ -1447,6 +1523,9 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
                                         [thread] { return thread->handle_.suspend_count_ == 0; });
    }
 
 +#if defined(__APPLE__)
-+  SetCurrentThreadPriority(thread->handle_.requested_priority_.load(std::memory_order_relaxed));
++  thread->handle_.ApplyRequestedPriority();
 +#endif
    start_routine();
 
    {
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index 538b07f..e7d5bba 100644
+index 538b07f..fe4a5a2 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,9 +12,14 @@
@@ -434,37 +520,50 @@ index 538b07f..e7d5bba 100644
  REXCVAR_DEFINE_BOOL(readback_resolve_half_pixel_offset, false, "GPU",
                      "When draw resolution scaling is active, sample from the center of each "
                      "scaled block during resolve readback downscale")
-@@ -187,6 +247,148 @@ ReadbackResolveMode CommandProcessor::GetReadbackResolveMode(
+@@ -187,6 +247,163 @@ ReadbackResolveMode CommandProcessor::GetReadbackResolveMode(
                                           : ReadbackResolveMode::kDisabled;
  }
 
 +namespace {
-+// Parse a comma-separated list of hex addresses.
-+bool AddressInList(const std::string& list, uint32_t address) {
-+  size_t pos = 0;
-+  while (pos < list.size()) {
-+    size_t end = list.find(',', pos);
-+    if (end == std::string::npos) {
-+      end = list.size();
-+    }
-+    if (end > pos) {
-+      const uint32_t value = uint32_t(std::strtoul(list.substr(pos, end - pos).c_str(), nullptr, 16));
-+      if (value == address) {
-+        return true;
++// Separate render-thread caches preserve hot reload without parsing each resolve.
++struct AddressList {
++  std::string source;
++  std::vector<uint32_t> values;
++};
++
++bool AddressInList(AddressList& cache, const std::string& list, uint32_t address) {
++  if (cache.source != list) {
++    cache.source = list;
++    cache.values.clear();
++    for (size_t pos = 0; pos < list.size();) {
++      char* end = nullptr;
++      const char* token = list.c_str() + pos;
++      const auto value = std::strtoul(token, &end, 16);
++      if (end != token && (*end == ',' || !*end) && value <= UINT32_MAX) {
++        cache.values.push_back(uint32_t(value));
 +      }
++      const auto comma = list.find(',', pos);
++      if (comma == std::string::npos) break;
++      pos = comma + 1;
 +    }
-+    pos = end + 1;
 +  }
-+  return false;
++  return std::find(cache.values.begin(), cache.values.end(), address) != cache.values.end();
 +}
 +}  // namespace
 +
 +CommandProcessor::SomeDecision CommandProcessor::DecideSomeRefresh(uint64_t key, uint32_t address,
 +                                                                    uint32_t length,
 +                                                                    uint64_t frame) {
-+  some_frame_.store(frame, std::memory_order_relaxed);
 +  SomeDecision decision;
 +  std::lock_guard<std::mutex> lock(some_mutex_);
++  some_frame_.store(frame, std::memory_order_relaxed);
++  // Guest writes scan this table under the global memory lock. Bound the
++  // scan even if the title continually changes resolve addresses.
++  if (some_ranges_.size() >= 256 && !some_ranges_.contains(key)) {
++    const auto oldest = std::min_element(some_ranges_.begin(), some_ranges_.end(),
++        [](const auto& a, const auto& b) { return a.second.last_frame < b.second.last_frame; });
++    some_ranges_.erase(oldest);
++  }
 +  SomeRangeInfo& info = some_ranges_[key];
 +  info.address = address;
 +  info.length = length;
@@ -523,14 +622,16 @@ index 538b07f..e7d5bba 100644
 +    decision.sync = true;
 +  }
 +  decision.sync = decision.sync || (decision.refresh && info.stale);
-+  const std::string skip_addrs = REXCVAR_GET(readback_some_skip_addrs);
-+  const std::string sync_addrs = REXCVAR_GET(readback_some_sync_addrs);
-+  if (!skip_addrs.empty() && AddressInList(skip_addrs, address)) {
++  static thread_local AddressList skip, sync;
++  if (AddressInList(skip, REXCVAR_GET(readback_some_skip_addrs), address)) {
 +    decision = SomeDecision{};
-+  } else if (!sync_addrs.empty() && AddressInList(sync_addrs, address)) {
++  } else if (AddressInList(sync, REXCVAR_GET(readback_some_sync_addrs), address)) {
 +    decision.refresh = true;
 +    decision.sync = true;
 +  }
++  // Publish the skip before dropping the mutex. An overlapping guest write
++  // can arrive before the render thread reports the actual copy result.
++  if (!decision.refresh) info.stale = true;
 +  return decision;
 +}
 +
@@ -553,14 +654,14 @@ index 538b07f..e7d5bba 100644
 +    return;
 +  }
 +  const uint64_t end = uint64_t(start) + length;
-+  const uint64_t frame = some_frame_.load(std::memory_order_relaxed);
 +  // Skip the policy lock and CVar reads until the first adaptive resolve.
-+  if (!frame) {
++  if (!some_frame_.load(std::memory_order_relaxed)) {
 +    return;
 +  }
 +  const bool log = REXCVAR_GET(readback_some_log);
 +  const uint64_t hot_frames = uint64_t(REXCVAR_GET(readback_some_hot_frames));
 +  std::lock_guard<std::mutex> lock(some_mutex_);
++  const uint64_t frame = some_frame_.load(std::memory_order_relaxed);
 +  for (auto& [key, info] : some_ranges_) {
 +    if (uint64_t(info.address) >= end || uint64_t(info.address) + info.length <= start) {
 +      continue;
@@ -583,7 +684,7 @@ index 538b07f..e7d5bba 100644
  bool CommandProcessor::IsReadbackMemexportEnabled(bool legacy_backend_flag) const {
    if (legacy_readback_memexport_cvar_name_ &&
        rex::cvar::HasNonDefaultValue(legacy_readback_memexport_cvar_name_)) {
-@@ -204,6 +406,9 @@ void CommandProcessor::SetDesiredSwapPostEffect(SwapPostEffect swap_post_effect)
+@@ -204,6 +421,9 @@ void CommandProcessor::SetDesiredSwapPostEffect(SwapPostEffect swap_post_effect)
  }
 
  void CommandProcessor::WorkerThreadMain() {
@@ -1017,7 +1118,7 @@ index 8b862fc..b242a2a 100644
 
    if (rex::thread::atomic_inc(&cs->lock_count) != 0) {
 diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
-index 77bce25..5436701 100644
+index 77bce25..3854310 100644
 --- a/src/system/xthread.cpp
 +++ b/src/system/xthread.cpp
 @@ -181,6 +181,9 @@ void XThread::set_name(const std::string_view name) {
@@ -1040,6 +1141,20 @@ index 77bce25..5436701 100644
 
      PROFILE_THREAD_ENTER(thread_name_.c_str());
      PROFILE_THREAD_CREATED();
+@@ -471,7 +477,13 @@ X_STATUS XThread::Create() {
+   }
+
+   if (creation_params_.creation_flags & 0x60) {
++#if REX_PLATFORM_MAC
++    thread_->set_priority(creation_params_.creation_flags & 0x20
++                              ? rex::thread::ThreadPriority::kAboveNormal
++                              : rex::thread::ThreadPriority::kNormal);
++#else
+     thread_->set_priority(creation_params_.creation_flags & 0x20 ? 1 : 0);
++#endif
+   }
+
+   // Assign the newly created thread to the logical processor, and also set up
 diff --git a/src/ui/imgui_drawer.cpp b/src/ui/imgui_drawer.cpp
 index 50deab2..a7a720b 100644
 --- a/src/ui/imgui_drawer.cpp

@@ -63,8 +63,12 @@ void SleepFencePoll(PPCContext& ctx, uint8_t* base) {
 
   bool readable = false;
   uint32_t fence_word = 0;
-  if (GuestReadableRange(wait_ctx, 4)) {
+  uint32_t wait_start = 0;
+  if (GuestReadableRange(wait_ctx, 24)) {
     const uint8_t* wait_mem = rex::memory::GuestPtr(base, wait_ctx);
+    // The guest records the timebase at wait initialization. The same stack
+    // address can otherwise carry backoff into a later, independent wait.
+    wait_start = rex::memory::load_and_swap<uint32_t>(wait_mem + 20);
     const uint32_t device_ptr = rex::memory::load_and_swap<uint32_t>(wait_mem);
     const uint64_t fence_ptr_field = static_cast<uint64_t>(device_ptr) + kFencePointerOffset;
     if (fence_ptr_field <= 0xFFFFFFFFull &&
@@ -80,7 +84,7 @@ void SleepFencePoll(PPCContext& ctx, uint8_t* base) {
     }
   }
 
-  const uint64_t sleep_ns = backoff.Observe(wait_ctx, readable, fence_word);
+  const uint64_t sleep_ns = backoff.Observe(wait_ctx, readable, fence_word, wait_start);
   if (sleep_ns > 0) {
     std::this_thread::sleep_for(std::chrono::nanoseconds(sleep_ns));
   }

@@ -82,7 +82,10 @@ void TestAddressPolicy() {
   CHECK(IsPlainTimerAddress(0x80000000u));
   CHECK(!IsPlainTimerAddress(0xDFFFFFE8u));
   CHECK(IsPlainTimerAddress(0xE0000000u));
-  CHECK(IsPlainTimerAddress(0xFFFFFFE0u));
+  CHECK(IsPlainTimerAddress(0xFFCFFFE0u));
+  CHECK(!IsPlainTimerAddress(0xFFCFFFE1u));
+  CHECK(!GuestReadableRange(0xFFD00000u, 4));
+  CHECK(!IsPlainTimerAddress(0xFFFFFFE0u));
   CHECK(!IsPlainTimerAddress(0xFFFFFFE1u));
   CHECK(!IsPlainTimerAddress(0xFFFFFFFFu));
 
@@ -157,6 +160,9 @@ void TestFenceBackoff() {
   }
   CHECK(backoff.Observe(0x1000, true, 10) == kFenceBackoffNs);
   CHECK(backoff.Observe(0x1000, true, 10) == kFenceBackoffNs);
+
+  CHECK(backoff.Observe(0x1000, true, 10, 100) == 0);
+  CHECK(backoff.Observe(0x1000, true, 10, 0) == 0);
 
   // Fence progress resets the count to zero.
   CHECK(backoff.Observe(0x1000, true, 11) == 0);
