@@ -61,6 +61,12 @@ SWAPCHAIN_RE = re.compile(
     r"Created (\d+) swapchain images with size \((\d+), (\d+)\)")
 CAL_DEBUG_RE = re.compile(
     r"(?<![A-Za-z0-9])(CAL46|CAL24|CAL8|CALU|CAL2)(?![A-Za-z0-9])")
+RESOLVE_WAIT_RE = re.compile(
+    r"Vulkan resolve wait: key=([0-9A-Fa-f]{16}) calls=(\d+) wait=([\d.]+)ms")
+THERMAL_STATE_VALUES = ("nominal", "fair", "serious", "critical")
+HOST_HEALTH_VM_COUNTERS = (
+    "compressions", "decompressions", "swapins", "swapouts", "pageouts",
+)
 PRI_RE = re.compile(r"^(\d+)")
 PATH_TOKEN_RE = re.compile(
     r"(?:/Users/|/home/|/private/|/var/folders/|/Volumes/|/tmp/)"
@@ -242,6 +248,7 @@ def parse_game_log(path, keep_paths=False):
     wsa_epochs = []
     ntcreatefile_failed = 0
     queue_callback_failed = 0
+    resolve_wait_totals = {}
 
     for line in lines:
         match = LOG_TS_RE.match(line)
@@ -274,6 +281,28 @@ def parse_game_log(path, keep_paths=False):
                 present_lines += 1
                 present_calls += int(present_match.group(1))
                 present_timeouts += int(present_match.group(2))
+
+        if "Vulkan resolve wait:" in line:
+            resolve_match = RESOLVE_WAIT_RE.search(line)
+            if resolve_match:
+                try:
+                    key_int = int(resolve_match.group(1), 16)
+                    wait_calls = int(resolve_match.group(2))
+                    wait_ms = float(resolve_match.group(3))
+                except ValueError:
+                    wait_ms = None
+                if wait_ms is not None and math.isfinite(wait_ms):
+                    entry = resolve_wait_totals.setdefault(key_int, {
+                        "reports": 0,
+                        "calls": 0,
+                        "total_wait_ms": 0.0,
+                        "max_report_wait_ms": 0.0,
+                    })
+                    entry["reports"] += 1
+                    entry["calls"] += wait_calls
+                    entry["total_wait_ms"] += wait_ms
+                    entry["max_report_wait_ms"] = max(
+                        entry["max_report_wait_ms"], wait_ms)
 
         if "Frame capture:" in line:
             if "Frame capture: enabled" in line:
@@ -397,6 +426,39 @@ def parse_game_log(path, keep_paths=False):
         "wsa_wait_max_gap_ms": wsa_max_gap_ms,
     }
 
+    resolve_wait_keys = []
+    for key_int, entry in resolve_wait_totals.items():
+        address = key_int >> 32
+        length = key_int & 0xFFFFFFFF
+        reports = entry["reports"]
+        calls = entry["calls"]
+        resolve_wait_keys.append({
+            "key": "{:016X}".format(key_int),
+            "address": "0x{:08X}".format(address),
+            "length": length,
+            "length_mib": _round(length / (1024.0 * 1024.0)),
+            "reports": reports,
+            "calls": calls,
+            "total_wait_ms": _round(entry["total_wait_ms"]),
+            "mean_wait_ms": (
+                _round(entry["total_wait_ms"] / calls) if calls > 0 else None),
+            "max_report_wait_ms": _round(entry["max_report_wait_ms"]),
+            "_raw_total_wait_ms": entry["total_wait_ms"],
+        })
+    resolve_wait_keys.sort(
+        key=lambda item: (-item["_raw_total_wait_ms"], item["key"]))
+    for item in resolve_wait_keys:
+        item.pop("_raw_total_wait_ms", None)
+    resolve_waits_summary = {
+        "present": bool(resolve_wait_keys),
+        "total_reports": sum(item["reports"] for item in resolve_wait_keys),
+        "total_calls": sum(item["calls"] for item in resolve_wait_keys),
+        "total_wait_ms": _round(sum(
+            entry["total_wait_ms"]
+            for entry in resolve_wait_totals.values())),
+        "top_keys": resolve_wait_keys[:16],
+    }
+
     return {
         "source": _source_label(path, keep_paths),
         "line_count": len(lines),
@@ -413,6 +475,7 @@ def parse_game_log(path, keep_paths=False):
         },
         "frame_capture": capture,
         "online_log": online,
+        "resolve_waits": resolve_waits_summary,
         "ntcreatefile_failed_count": ntcreatefile_failed,
         "queue_user_callback_failed_count": queue_callback_failed,
     }
@@ -1262,11 +1325,134 @@ def _parse_frame_meta_line(line):
     }
 
 
+def _parse_host_health_record(raw):
+    if not isinstance(raw, dict):
+        return None
+    result = {field: None for field in (
+        ("thermal_state", "low_power_mode", "page_size_bytes")
+        + HOST_HEALTH_VM_COUNTERS)}
+    thermal = raw.get("thermal_state")
+    if isinstance(thermal, str) and thermal in THERMAL_STATE_VALUES:
+        result["thermal_state"] = thermal
+    low_power = raw.get("low_power_mode")
+    if isinstance(low_power, bool):
+        result["low_power_mode"] = low_power
+    page_size = raw.get("page_size_bytes")
+    if (isinstance(page_size, int) and not isinstance(page_size, bool)
+            and page_size > 0):
+        result["page_size_bytes"] = page_size
+    for field in HOST_HEALTH_VM_COUNTERS:
+        value = raw.get(field)
+        if (isinstance(value, int) and not isinstance(value, bool)
+                and value >= 0):
+            result[field] = value
+    if all(value is None for value in result.values()):
+        return None
+    return result
+
+
+def _summarize_host_health(records, anchor_mono_ns):
+    vm_deltas = {}
+    for field in HOST_HEALTH_VM_COUNTERS:
+        vm_deltas[field] = {
+            "total_delta": None,
+            "non_monotonic": None,
+            "max_interval_delta": None,
+            "max_interval_elapsed_s": None,
+            "max_interval_dt_s": None,
+        }
+    summary = {
+        "present": False,
+        "sample_count": 0,
+        "thermal_counts": {},
+        "thermal_transitions": [],
+        "low_power_mode_seen": [],
+        "vm_deltas": vm_deltas,
+    }
+    if not records:
+        return summary
+    summary["present"] = True
+    summary["sample_count"] = len(records)
+
+    thermal_counts = Counter()
+    thermal_transitions = []
+    low_power_seen = set()
+    previous_thermal = None
+    for record in records:
+        health = record["health"]
+        thermal = health["thermal_state"]
+        if thermal is not None:
+            thermal_counts[thermal] += 1
+            if previous_thermal is not None and thermal != previous_thermal:
+                mono_ns = record["mono_ns"]
+                elapsed_s = None
+                if (mono_ns is not None and anchor_mono_ns is not None
+                        and mono_ns >= anchor_mono_ns):
+                    elapsed_s = _round((mono_ns - anchor_mono_ns) / 1e9)
+                thermal_transitions.append({
+                    "mono_ns": mono_ns,
+                    "elapsed_s": elapsed_s,
+                    "from": previous_thermal,
+                    "to": thermal,
+                })
+            previous_thermal = thermal
+        low_power = health["low_power_mode"]
+        if low_power is not None:
+            low_power_seen.add(low_power)
+    summary["thermal_counts"] = dict(sorted(thermal_counts.items()))
+    summary["thermal_transitions"] = thermal_transitions
+    summary["low_power_mode_seen"] = sorted(low_power_seen)
+
+    for field in HOST_HEALTH_VM_COUNTERS:
+        series = [
+            (record["mono_ns"], record["wall_epoch_ns"],
+             record["health"][field])
+            for record in records
+            if record["health"][field] is not None
+        ]
+        if not series:
+            continue
+        entry = vm_deltas[field]
+        non_monotonic = False
+        intervals = []
+        for previous, current in zip(series, series[1:]):
+            delta = current[2] - previous[2]
+            if delta < 0:
+                non_monotonic = True
+            intervals.append((delta, previous, current))
+        total_delta = series[-1][2] - series[0][2]
+        if total_delta < 0:
+            non_monotonic = True
+        entry["non_monotonic"] = non_monotonic
+        entry["total_delta"] = None if non_monotonic else total_delta
+        non_negative = [item for item in intervals if item[0] >= 0]
+        if non_negative:
+            best_delta, best_previous, best_current = max(
+                non_negative, key=lambda item: item[0])
+            dt_s = None
+            if (best_previous[0] is not None and best_current[0] is not None
+                    and best_current[0] > best_previous[0]):
+                dt_s = (best_current[0] - best_previous[0]) / 1e9
+            elif (best_previous[1] is not None
+                  and best_current[1] is not None
+                  and best_current[1] > best_previous[1]):
+                dt_s = (best_current[1] - best_previous[1]) / 1e9
+            elapsed_s = None
+            if (best_current[0] is not None and anchor_mono_ns is not None
+                    and best_current[0] >= anchor_mono_ns):
+                elapsed_s = (best_current[0] - anchor_mono_ns) / 1e9
+            entry["max_interval_delta"] = best_delta
+            entry["max_interval_elapsed_s"] = _round(elapsed_s)
+            entry["max_interval_dt_s"] = _round(dt_s)
+    return summary
+
+
 def parse_live_samples(path, keep_paths=False):
     paths = _resolve_live_paths(path)
     if not paths:
         return None
     samples = []
+    host_health_records = []
     events_ignored = 0
     malformed = 0
     truncated_records = 0
@@ -1342,6 +1528,13 @@ def parse_live_samples(path, keep_paths=False):
                 "threads": threads,
                 "frame_meta": frame_meta if isinstance(frame_meta, str) else None,
             })
+            health = _parse_host_health_record(row.get("host_health"))
+            if health is not None:
+                host_health_records.append({
+                    "mono_ns": mono_ns,
+                    "wall_epoch_ns": wall_epoch_ns,
+                    "health": health,
+                })
 
     offsets = [
         sample["wall_epoch_ns"] - sample["mono_ns"]
@@ -1620,6 +1813,11 @@ def parse_live_samples(path, keep_paths=False):
             elapsed_seconds = _round(
                 (samples[-1]["wall_epoch_ns"] - samples[0]["wall_epoch_ns"]) / 1e9)
 
+    anchor_mono_ns = next(
+        (sample["mono_ns"] for sample in samples
+         if sample["mono_ns"] is not None), None)
+    host_health = _summarize_host_health(host_health_records, anchor_mono_ns)
+
     return {
         "sources": source_labels,
         "sample_count": len(samples),
@@ -1655,6 +1853,7 @@ def parse_live_samples(path, keep_paths=False):
             "events": cpu_drop_events,
         },
         "capture_cadence": capture_cadence,
+        "host_health": host_health,
         "pitch_correlation": {
             "available": False,
             "active_gameplay_hitches_gt_50ms": None,
@@ -2163,6 +2362,8 @@ def _build_axes(details, capture_pause_range):
         "simultaneous_cpu_drop_seconds": (
             live.get("thread_cpu_drops", {}).get("cpu_drop_seconds")
             if live is not None else None),
+        "host_health": (
+            live.get("host_health") if live is not None else None),
         "pitch_catch_up_bursts": (
             pitch.get("active_gameplay", {}).get("catch_up", {}).get(
                 "followed_within_8_intervals_by_lt_22ms")
@@ -2329,6 +2530,7 @@ def _build_axes(details, capture_pause_range):
         "swapchain_lines": console.get("swapchain_lines") if console else None,
         "mvk_warn_count": console.get("mvk_warn_count") if console else None,
         "mvk_error_count": console.get("mvk_error_count") if console else None,
+        "resolve_waits": game.get("resolve_waits") if game else None,
     }
     gpu_findings = []
     if game is not None and pipeline.get("total", 0) > 0:
@@ -2433,6 +2635,22 @@ def _build_axes(details, capture_pause_range):
             gpu_findings.append(
                 "Experimental CAL* debug printf occurrences: {} (tokens {}); candidate telemetry-build confound.".format(
                     console["cal_debug_count"], console.get("cal_debug_tokens")))
+    if game is not None and game.get("resolve_waits", {}).get("present"):
+        resolve = game["resolve_waits"]
+        top_keys = resolve.get("top_keys") or []
+        top = top_keys[0] if top_keys else None
+        if top is not None:
+            gpu_findings.append(
+                "Vulkan resolve wait log lines: {} report(s), {} call(s), {} ms total; top key {} address={} length={} MiB had {} call(s) in {} report(s), total {} ms, mean {} ms, max report {} ms.".format(
+                    resolve["total_reports"], resolve["total_calls"],
+                    resolve["total_wait_ms"], top["key"], top["address"],
+                    top["length_mib"], top["calls"], top["reports"],
+                    top["total_wait_ms"], top["mean_wait_ms"],
+                    top["max_report_wait_ms"]))
+        else:
+            gpu_findings.append(
+                "Vulkan resolve wait log lines were present ({} report(s)).".format(
+                    resolve["total_reports"]))
     if game is not None and game.get("ntcreatefile_failed_count", 0) > 0:
         gpu_findings.append(
             "[NtCreateFile] FAILED count {} (VFS probe failures during startup/loading; not proven causal for gameplay stalls).".format(

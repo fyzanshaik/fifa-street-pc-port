@@ -1,5 +1,49 @@
 # Match Stutter and Audio Buffering Investigation (macOS)
 
+## December 18 review
+
+The owner reported match stutter and intermittent audio breakup. A short
+menu test cannot establish how a full pitch performs. These are isolated
+five-a-side experiments on the same Apple Silicon Mac, with cold session
+caches. The labels describe groups of changes. A row cannot establish the
+effect of one switch.
+
+| Session (UTC start) | Active seconds | Median process CPU | New outputs/s | Longest frame gap (ms) | Silence blocks |
+|---|---:|---:|---:|---:|---:|
+| Dec 17 16:44:30, earlier full | 73.88 | 330.0% | 16.80 | 198.99 | 30 |
+| 17:30:06, performance candidate, full | 22.31 | 98.8% | 21.02 | 53.45 | 0 |
+| 20:21:20, experimental some | 167.93 | 207.8% | 21.21 | 210.13 | 30 |
+| 22:48:00, two pads, full | 75.22 | 94.6% | 21.79 | 67.91 | 0 |
+| 22:56:45, rebuilt two pads, fast | 75.91 | 99.5% | 28.13 | 169.25 | 11 |
+
+Compute durations from consecutive phase-12, unpaused pitch publications.
+Align their monotonic timestamps with UTC using paired sampler timestamps.
+Use process CPU samples in those intervals (100% is one core). For output
+rate, sum presents minus repeats and divide by total duration of complete
+five-second cadence reports within the intervals. The two-pad rows each
+contained 14 such reports. Frame gaps are maxima from those same reports.
+For silence, sum per-stream cumulative counter deltas only between reports
+inside the same active interval. The earlier full and some sessions had
+44 and 90 silence blocks respectively across the entire process lifetime.
+
+The two-pad tests used Chicago Fire and Chivas USA on Adidas Z5. Both enabled
+spin sleeps, telemetry, runtime and sync timing. Both measured 30.07 pitch
+publications/s. The second test used the rebuilt GPU completion guard and
+the opposite kickoff side. In the fast session one audio window showed a
+71.13 ms submission gap, 76.03 ms callback gap and queue minimum zero. Its
+11 blocks represent 58.7 ms at 256 samples per block and 48 kHz. System
+compression counters increased and game RSS dropped around this time.
+Sampling cannot attribute the hitch to compression, thermal state, focus
+or GPU load alone. Nominal and fair readings both occurred. Spot checks
+showed a rendered pitch, teams, ball and score panel. They cannot exclude
+transient corruption. Keep full readback as the normal setting.
+
+Use the [build options](BUILDING-MACOS.md#performance-experiments) for the
+candidate. Add `--sync-timing` with `--perf-diag` to record slow resolve
+ranges. A resolve wait includes preceding GPU work. Host health is opt-in,
+system-wide and sampled at most once per second. Treat missing fields as
+unknown. No audio samples or desktop images are needed for these counters.
+
 ## Reproduced during play on 17 December 2026
 
 In the [21:41 IST run](../LOG/evidence/20261217-pitch.json), Chicago played
@@ -55,7 +99,7 @@ Use a new session directory each time. Keep the large traces local.
 dir="build/macos/logs/agent-play/$id"
 child_pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["child_pid"])' "$dir/session.json")
 python3 scripts/diagnose-match-sample.py --pid "$child_pid" --session-dir "$dir" \
-  --out-dir "$dir" --seconds 550 --interval 1
+  --out-dir "$dir" --seconds 550 --interval 1 --host-health
 python3 scripts/diagnose-match-stutter.py --session-dir "$dir" \
   --live-samples "$dir/live-samples.jsonl" --pitch-jsonl "$dir/pitch-stream.jsonl" \
   --json-out "$dir/report.json"

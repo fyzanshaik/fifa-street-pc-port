@@ -8,8 +8,8 @@
 #
 # It prepares a pinned ReXGlue SDK, applies the project patch stack once (project
 # changes, macOS portability, drawable/acquire recovery, texture-fetch backport,
-# per-window audio diagnostics), runs codegen and compiles the host
-# executable plus the two guest modules:
+# per-window audio diagnostics, macOS performance fixes), runs codegen and
+# compiles the host executable plus the two guest modules:
 #
 #   fifastreet
 #   libfifastreet_fifadllzf_xex.dylib
@@ -38,6 +38,7 @@ PATCH_MACOS="${ROOT}/patches/rexglue-macos-portability.patch"
 PATCH_RECOVERY="${ROOT}/patches/rexglue-macos-drawable-recovery.patch"
 PATCH_TEXTURE_FETCH="${ROOT}/patches/rexglue-macos-texture-fetch.patch"
 PATCH_AUDIO_WINDOWS="${ROOT}/patches/rexglue-macos-audio-windows.patch"
+PATCH_PERFORMANCE="${ROOT}/patches/rexglue-macos-performance.patch"
 TEMPLATE="${ROOT}/Installer/recomp-template"
 
 BUILD_ROOT="${FIFA_BUILD_ROOT:-${ROOT}/build/macos}"
@@ -83,6 +84,8 @@ Options:
 Environment: FIFA_GAMEDATA, FIFA_JOBS, FIFA_ARCH, MACOSX_DEPLOYMENT_TARGET,
              FIFA_BUILD_ROOT (workspace/output/logs root; default build/macos)
              RESTREET_BUILD_PITCH (ON to compile experimental pitch telemetry, default OFF)
+             RESTREET_BUILD_SPIN_HOOKS (ON to compile experimental guest spin-sleep hooks,
+             default OFF)
              FIFA_INSTALLER_MANIFEST (optional precompiled.json from a release
              installer; cross-checked against the supported revision)
              FIFA_SUPPORTED_INPUTS (advanced/test only: override the supported
@@ -191,6 +194,12 @@ case "${RESTREET_BUILD_PITCH:-OFF}" in
   OFF) ;;
   *) die "RESTREET_BUILD_PITCH must be ON or OFF" ;;
 esac
+case "${RESTREET_BUILD_SPIN_HOOKS:-OFF}" in
+  ON) [[ "${SUPPORTED_INPUTS}" == "${SCRIPT_DIR}/supported-macos-inputs.json" ]] \
+        || die "Guest spin hooks require the shipped module hashes" ;;
+  OFF) ;;
+  *) die "RESTREET_BUILD_SPIN_HOOKS must be ON or OFF" ;;
+esac
 if [[ "${SUPPORTED_INPUTS}" != "${SCRIPT_DIR}/supported-macos-inputs.json" ]]; then
   echo "WARN: supported-input set overridden by FIFA_SUPPORTED_INPUTS=${SUPPORTED_INPUTS}"
   echo "      test/advanced only; the shipped revision guard is NOT enforced"
@@ -238,15 +247,15 @@ HEAD_SHA="$(git -C "${REXGLUE_DIR}" rev-parse HEAD)"
 [[ "${HEAD_SHA}" == "${REXGLUE_PIN}" ]] || die "SDK HEAD ${HEAD_SHA} != pin ${REXGLUE_PIN}"
 
 # Apply the patch stack exactly once, in order: project changes, then the macOS
-# portability fix, drawable/acquire recovery, texture-fetch backport, then
-# per-window audio diagnostics.
+# portability fix, drawable/acquire recovery, texture-fetch backport,
+# per-window audio diagnostics, then macOS performance fixes.
 # A later patch edits context an earlier one also matches, so its reverse-check
 # alone is not authoritative; scripts/rexglue-patches.sh finds the topmost
 # already-applied patch and applies only what sits above it, rejecting a
 # conflicting tree instead of guessing. See that file for the reasoning.
 "${SCRIPT_DIR}/rexglue-patches.sh" "${REXGLUE_DIR}" \
   "${PATCH}" "${PATCH_MACOS}" "${PATCH_RECOVERY}" "${PATCH_TEXTURE_FETCH}" \
-  "${PATCH_AUDIO_WINDOWS}" \
+  "${PATCH_AUDIO_WINDOWS}" "${PATCH_PERFORMANCE}" \
   || die "failed to apply the ReXGlue patch stack to ${REXGLUE_PIN:0:12}"
 
 # ============================================================================
@@ -370,10 +379,13 @@ echo ">>> Configuring game (${PRESET_GAME})..."
   # are newer than the SDK floor (0.10). Hide the outer repo from the in-tree
   # SDK's git-describe so it uses its own fallback version, as the Windows
   # temp-workspace build does.
+  # Always pass RESTREET_BUILD_SPIN_HOOKS explicitly so a reused workspace
+  # cannot keep a stale ON value in CMakeCache.txt when it is unset.
   GIT_CEILING_DIRECTORIES="${ROOT}" \
   CC="${CLANG}" CXX="${CLANGXX}" cmake --preset "${PRESET_GAME}" \
     -DRESTREET_BUILD_NATIVE_LIBC="${RESTREET_BUILD_NATIVE_LIBC:-OFF}" \
     -DRESTREET_BUILD_PITCH="${RESTREET_BUILD_PITCH:-OFF}" \
+    -DRESTREET_BUILD_SPIN_HOOKS="${RESTREET_BUILD_SPIN_HOOKS:-OFF}" \
     -DREXSDK_DIR="${REXGLUE_DIR}" \
     -DREXGLUE_USE_VULKAN=ON -DREXGLUE_USE_D3D12=OFF \
     -DREXGLUE_OUTPUT_DIRECTORY="${WORKSPACE}/out/build/${PRESET_GAME}/runtime" \

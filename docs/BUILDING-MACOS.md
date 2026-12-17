@@ -143,8 +143,9 @@ The script:
    (`git apply --check`, then `git apply`), then applies
    `patches/rexglue-macos-portability.patch`,
    `patches/rexglue-macos-drawable-recovery.patch`,
-   `patches/rexglue-macos-texture-fetch.patch` and
-   `patches/rexglue-macos-audio-windows.patch` on top, in that order (the
+   `patches/rexglue-macos-texture-fetch.patch`,
+   `patches/rexglue-macos-audio-windows.patch` and
+   `patches/rexglue-macos-performance.patch` on top, in that order (the
    Windows code paths in the project patch are unchanged, including the
    recompiled-module loader);
 3. configures and builds the ReXGlue SDK for `mac-arm64` with Vulkan enabled
@@ -310,7 +311,7 @@ What is and is not verified:
   is fixed.
 
 `scripts/test-macos-patch-sequence.sh` exercises the ordered application of the
-five patches (through `scripts/rexglue-patches.sh`) against real pinned source
+six patches (through `scripts/rexglue-patches.sh`) against real pinned source
 trees in temporary directories: a fresh apply, an incremental apply on top of the
 base patches, a no-op re-run on a fully patched tree, and rejection of a
 conflicting tree. It also covers the cases the ordering makes easy to get wrong:
@@ -358,6 +359,30 @@ driver and the diagnostics reporter before linking the full test. Use
 check or pass the directory containing the rebuilt `librexruntime.dylib`
 to include the real SDL software-stream callbacks. Never mix old libraries
 with the new headers.
+
+## Performance experiments
+
+The sixth patch sets macOS scheduling priorities for audio and graphics
+workers, shortens audio queue lock sections, waits for drawable acquisition
+outside the graphics queue lock and checks GPU completion before reusing
+delayed readback data. The packaged app requests an App Nap opt-out. The
+effects of these changes have only been measured together. Keep guest
+vsync, synchronous submission, full readback and queue capacity unchanged.
+
+For an experimental build with both pitch and wait hooks, add
+`RESTREET_BUILD_SPIN_HOOKS=ON` alongside `RESTREET_BUILD_PITCH=ON` in the
+command below. Both options default off and require the shipped module
+hashes. Use `--spin-sleep` only with that candidate. The supervisor checks
+for the marker before launch. With the switch enabled, the guest limiter
+sleeps in short slices before its final spin and repeated fence polls back
+off by 200 microseconds. Both hooks still invoke the original function.
+Normal play leaves the hooks disabled.
+
+For an isolated comparison, add `--perf-diag --sync-timing` to the supervised
+launch. Use `--readback-resolve full` as the baseline. The `some` and `fast`
+settings may return older data. Check rendering in active play and keep
+these settings out of the normal profile. Rebuild the runtime, plugin and
+consumer host together after SDK header changes.
 
 ## Experimental pitch telemetry
 
@@ -854,7 +879,7 @@ git -C ReXGlue apply "$PWD/patches/rexglue-macos-base.patch"
 git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-portability.patch"
 git -C ReXGlue apply "$PWD/patches/rexglue-macos-portability.patch"
 # macOS drawable/acquire recovery, after the portability fix.
-# The five patches form a stack: scripts/rexglue-patches.sh dry-runs the whole
+# The six patches form a stack: scripts/rexglue-patches.sh dry-runs the whole
 # stack in an isolated copy, then applies exactly the missing ones in this order,
 # and rejects a conflicting or partially patched tree without writing anything.
 git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-drawable-recovery.patch"
@@ -865,6 +890,9 @@ git -C ReXGlue apply "$PWD/patches/rexglue-macos-texture-fetch.patch"
 # Audio diagnostics for each reporting window.
 git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-audio-windows.patch"
 git -C ReXGlue apply "$PWD/patches/rexglue-macos-audio-windows.patch"
+
+git -C ReXGlue apply --check "$PWD/patches/rexglue-macos-performance.patch"
+git -C ReXGlue apply "$PWD/patches/rexglue-macos-performance.patch"
 ```
 
 Do not assume a newer ReXGlue revision is compatible with the patch. The patch

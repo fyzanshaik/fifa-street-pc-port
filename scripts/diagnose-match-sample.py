@@ -8,6 +8,8 @@ JSONL records plus one compact JSON summary on stdout.
 """
 
 import argparse
+import ctypes
+import ctypes.util
 from datetime import datetime, timezone
 import json
 import math
@@ -31,6 +33,29 @@ STATE_RE = re.compile(r"^[A-Za-z0-9+<>]+$")
 
 _INTERRUPTED = False
 
+HOST_HEALTH_MIN_INTERVAL = 1.0
+VM_STAT_PATH = "/usr/bin/vm_stat"
+VM_STAT_TIMEOUT_SECONDS = 0.5
+THERMAL_STATES = {
+    0: "nominal",
+    1: "fair",
+    2: "serious",
+    3: "critical",
+}
+VM_STAT_COUNTER_FIELDS = (
+    "compressions", "decompressions", "swapins", "swapouts", "pageouts",
+)
+VM_STAT_FIELDS = ("page_size_bytes",) + VM_STAT_COUNTER_FIELDS
+HOST_HEALTH_FIELDS = ("thermal_state", "low_power_mode") + VM_STAT_FIELDS
+VM_STAT_LABELS = {
+    "compressions": "compressions",
+    "decompressions": "decompressions",
+    "swapins": "swapins",
+    "swapouts": "swapouts",
+    "pageouts": "pageouts",
+}
+_OBJC_HANDLES = None
+
 
 def _default_mono_ns():
     try:
@@ -51,6 +76,186 @@ def _utc_iso(value):
 
 def _compact_json(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False)
+
+
+def unknown_host_health():
+    return {field: None for field in HOST_HEALTH_FIELDS}
+
+
+def _valid_counter(value, maximum):
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and 0 <= value <= maximum)
+
+
+def normalize_host_health(value):
+    result = unknown_host_health()
+    if not isinstance(value, dict):
+        return result
+    thermal = value.get("thermal_state")
+    if isinstance(thermal, str) and thermal in THERMAL_STATES.values():
+        result["thermal_state"] = thermal
+    low_power = value.get("low_power_mode")
+    if isinstance(low_power, bool):
+        result["low_power_mode"] = low_power
+    page_size = value.get("page_size_bytes")
+    if (_valid_counter(page_size, 1 << 30) and page_size > 0):
+        result["page_size_bytes"] = page_size
+    for field in VM_STAT_COUNTER_FIELDS:
+        counter = value.get(field)
+        if _valid_counter(counter, (1 << 64) - 1):
+            result[field] = counter
+    return result
+
+
+def parse_vm_stat_output(text):
+    result = {field: None for field in VM_STAT_FIELDS}
+    if not isinstance(text, str):
+        return result
+    match = re.search(r"page size of\s+(\d+)\s+bytes", text)
+    if match:
+        size = int(match.group(1))
+        if 0 < size <= (1 << 30):
+            result["page_size_bytes"] = size
+    for line in text.splitlines():
+        label, separator, raw_value = line.partition(":")
+        if not separator:
+            continue
+        field = VM_STAT_LABELS.get(label.strip().lower())
+        if field is None:
+            continue
+        value_text = raw_value.strip()
+        if value_text.endswith("."):
+            value_text = value_text[:-1].strip()
+        if not re.fullmatch(r"\d+", value_text):
+            result[field] = None
+            continue
+        parsed = int(value_text)
+        result[field] = (
+            parsed if parsed <= (1 << 64) - 1 else None)
+    return result
+
+
+def sample_vm_stat(run_fn=None):
+    result = {field: None for field in VM_STAT_FIELDS}
+    if run_fn is None:
+        run_fn = subprocess.run
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    try:
+        completed = run_fn(
+            [VM_STAT_PATH],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            universal_newlines=True,
+            timeout=VM_STAT_TIMEOUT_SECONDS,
+            env=env,
+        )
+    except Exception:
+        return result
+    output = getattr(completed, "stdout", None)
+    if getattr(completed, "returncode", 1) != 0 or not isinstance(output, str):
+        return result
+    return parse_vm_stat_output(output)
+
+
+def _typed_msg_send(objc, restype):
+    address = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+    if not address:
+        raise OSError("objc_msgSend unavailable")
+    return ctypes.CFUNCTYPE(
+        restype, ctypes.c_void_p, ctypes.c_void_p)(address)
+
+
+def _load_objc_handles():
+    global _OBJC_HANDLES
+    if _OBJC_HANDLES is not None:
+        return _OBJC_HANDLES
+    library_name = (
+        ctypes.util.find_library("objc") or "/usr/lib/libobjc.A.dylib")
+    objc = ctypes.CDLL(library_name)
+    get_class = objc.objc_getClass
+    get_class.argtypes = [ctypes.c_char_p]
+    get_class.restype = ctypes.c_void_p
+    sel_register = objc.sel_registerName
+    sel_register.argtypes = [ctypes.c_char_p]
+    sel_register.restype = ctypes.c_void_p
+    process_class = get_class(b"NSProcessInfo")
+    if not process_class:
+        raise OSError("NSProcessInfo unavailable")
+    selector_names = (
+        b"processInfo", b"thermalState", b"isLowPowerModeEnabled")
+    selectors = {name: sel_register(name) for name in selector_names}
+    if not all(selectors.values()):
+        raise OSError("Objective-C selector unavailable")
+    handles = {
+        "process_class": process_class,
+        "sel_process_info": selectors[b"processInfo"],
+        "sel_thermal_state": selectors[b"thermalState"],
+        "sel_low_power_mode": selectors[b"isLowPowerModeEnabled"],
+        "msg_send_object": _typed_msg_send(objc, ctypes.c_void_p),
+        "msg_send_long": _typed_msg_send(objc, ctypes.c_long),
+        "msg_send_bool": _typed_msg_send(objc, ctypes.c_bool),
+    }
+    _OBJC_HANDLES = handles
+    return handles
+
+
+def sample_nsprocess_info():
+    result = {"thermal_state": None, "low_power_mode": None}
+    try:
+        handles = _load_objc_handles()
+    except Exception:
+        return result
+    try:
+        process = handles["msg_send_object"](
+            handles["process_class"], handles["sel_process_info"])
+    except Exception:
+        return result
+    if not process:
+        return result
+    try:
+        raw_thermal = handles["msg_send_long"](
+            process, handles["sel_thermal_state"])
+        if isinstance(raw_thermal, int) and not isinstance(raw_thermal, bool):
+            result["thermal_state"] = THERMAL_STATES.get(raw_thermal)
+    except Exception:
+        pass
+    try:
+        low_power = handles["msg_send_bool"](
+            process, handles["sel_low_power_mode"])
+        if isinstance(low_power, bool):
+            result["low_power_mode"] = low_power
+    except Exception:
+        pass
+    return result
+
+
+def sample_host_health(platform_name=None, nsprocess_info_fn=None,
+                       vm_stat_fn=None):
+    if platform_name is None:
+        platform_name = sys.platform
+    if platform_name != "darwin":
+        return unknown_host_health()
+    combined = unknown_host_health()
+    if nsprocess_info_fn is None:
+        nsprocess_info_fn = sample_nsprocess_info
+    if vm_stat_fn is None:
+        vm_stat_fn = sample_vm_stat
+    try:
+        info = nsprocess_info_fn()
+        if isinstance(info, dict):
+            combined["thermal_state"] = info.get("thermal_state")
+            combined["low_power_mode"] = info.get("low_power_mode")
+    except Exception:
+        pass
+    try:
+        vm_stats = vm_stat_fn()
+        if isinstance(vm_stats, dict):
+            for field in VM_STAT_FIELDS:
+                combined[field] = vm_stats.get(field)
+    except Exception:
+        pass
+    return normalize_host_health(combined)
 
 
 def parse_ps_proc_output(text, pid):
@@ -399,9 +604,12 @@ def _sleep_until(target, monotonic_fn, sleep_fn, should_interrupt):
 def run_sampler(pid, session_dir, out_dir, seconds=60.0, interval=1.0,
                 ps_proc_fn=None, ps_threads_fn=None,
                 monotonic_fn=time.monotonic, mono_ns_fn=_default_mono_ns,
-                sleep_fn=time.sleep, should_interrupt=None, wall_fn=_default_wall):
+                sleep_fn=time.sleep, should_interrupt=None, wall_fn=_default_wall,
+                host_health=False, host_health_fn=None):
     if ps_proc_fn is None:
         ps_proc_fn = sample_proc
+    if host_health_fn is None:
+        host_health_fn = sample_host_health
     if ps_threads_fn is None:
         ps_threads_fn = sample_threads
     if should_interrupt is None:
@@ -440,6 +648,8 @@ def run_sampler(pid, session_dir, out_dir, seconds=60.0, interval=1.0,
         pitch_new_count = 0
         pitch_last = None
         sample_taken = False
+        host_health_at = None
+        host_health_snapshot = unknown_host_health()
         stop_reason = "time_limit"
         process_exited = False
 
@@ -543,6 +753,18 @@ def run_sampler(pid, session_dir, out_dir, seconds=60.0, interval=1.0,
                 "pitch_rejected": pitch_rejected,
                 "pitch_last": pitch_last,
             }
+            if host_health:
+                now_health = monotonic_fn()
+                if (host_health_at is None
+                        or now_health - host_health_at
+                        >= HOST_HEALTH_MIN_INTERVAL - 1e-9):
+                    try:
+                        host_health_snapshot = normalize_host_health(
+                            host_health_fn())
+                    except Exception:
+                        host_health_snapshot = unknown_host_health()
+                    host_health_at = now_health
+                record["host_health"] = host_health_snapshot
             live_handle.write(_compact_json(record) + "\n")
             live_handle.flush()
             sample_count += 1
@@ -598,6 +820,8 @@ def parse_args(argv=None):
                         help="sampling duration bound in seconds (0.5..900)")
     parser.add_argument("--interval", type=float, default=1.0,
                         help="sampling interval in seconds (0.25..5.0)")
+    parser.add_argument("--host-health", action="store_true",
+                        help="include <=1Hz Darwin thermal/power/VM health")
     args = parser.parse_args(argv)
     if args.pid <= 0:
         parser.error("--pid must be a positive integer")
@@ -629,6 +853,7 @@ def main(argv=None):
         seconds=args.seconds,
         interval=args.interval,
         should_interrupt=lambda: _INTERRUPTED,
+        host_health=args.host_health,
     )
     print(_compact_json(summary))
     return 0

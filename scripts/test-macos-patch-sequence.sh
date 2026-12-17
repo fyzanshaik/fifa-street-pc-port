@@ -6,7 +6,7 @@
 #
 # The patches form a stack (project changes, then macOS portability, then the
 # macOS drawable/acquire recovery, then the texture-fetch backport, then the
-# per-window audio diagnostics patch). A later patch edits context an
+# per-window audio diagnostics and performance patches). A later patch edits context an
 # earlier one also matches, so its reverse-check fails once the later patch is
 # applied. These tests build a real source tree with `git archive`, drive the
 # helper with real `git apply`, and assert with real tree hashes - not output
@@ -14,7 +14,7 @@
 #
 #   fresh base        -> every patch applied, byte-identical to a plain
 #                        sequential apply
-#   previous stack    -> only the audio-windows patch applied (the four
+#   previous stack    -> only the performance patch applied (the five
 #                        present ones are left alone)
 #   all old prefixes  -> each valid prefix completes to the full stack
 #   fully patched     -> re-run is a no-op (exit 0, tree hash unchanged)
@@ -46,8 +46,9 @@ PORTABILITY_PATCH="${ROOT}/patches/rexglue-macos-portability.patch"
 RECOVERY_PATCH="${ROOT}/patches/rexglue-macos-drawable-recovery.patch"
 TEXTURE_PATCH="${ROOT}/patches/rexglue-macos-texture-fetch.patch"
 AUDIO_WINDOWS_PATCH="${ROOT}/patches/rexglue-macos-audio-windows.patch"
+PERFORMANCE_PATCH="${ROOT}/patches/rexglue-macos-performance.patch"
 STACK=("${LOCAL_PATCH}" "${PORTABILITY_PATCH}" "${RECOVERY_PATCH}" \
-  "${TEXTURE_PATCH}" "${AUDIO_WINDOWS_PATCH}")
+  "${TEXTURE_PATCH}" "${AUDIO_WINDOWS_PATCH}" "${PERFORMANCE_PATCH}")
 WORK="${REXGLUE_PATCHSEQ_WORK:-${ROOT}/build/macos/logs/recovery-build-integration/patch-sequence}"
 
 PASSED=0
@@ -90,9 +91,9 @@ run_helper() {
   bash "${HELPER}" "${TREE}" "$@"
 }
 
-# --- fresh base -> all five patches (parity with a plain sequential apply) ---
+# --- fresh base -> all six patches (parity with a plain sequential apply) ----
 echo ""
-echo "== fresh base -> all five patches =="
+echo "== fresh base -> all six patches =="
 reset_tree
 fresh_before="$(tree_hash)"
 if run_helper "${STACK[@]}" \
@@ -108,10 +109,10 @@ if [[ "${fresh_after}" != "${fresh_before}" ]]; then
 else
   bad "fresh base: helper changed nothing"
 fi
-if git -C "${TREE}" apply --reverse --check "${AUDIO_WINDOWS_PATCH}" >/dev/null 2>&1; then
-  ok "fresh base: audio-windows patch is present at the top of the stack"
+if git -C "${TREE}" apply --reverse --check "${PERFORMANCE_PATCH}" >/dev/null 2>&1; then
+  ok "fresh base: performance patch is present at the top of the stack"
 else
-  bad "fresh base: audio-windows patch missing after apply"
+  bad "fresh base: performance patch missing after apply"
 fi
 
 reset_tree
@@ -120,6 +121,7 @@ git -C "${TREE}" apply "${PORTABILITY_PATCH}"
 git -C "${TREE}" apply "${RECOVERY_PATCH}"
 git -C "${TREE}" apply "${TEXTURE_PATCH}"
 git -C "${TREE}" apply "${AUDIO_WINDOWS_PATCH}"
+git -C "${TREE}" apply "${PERFORMANCE_PATCH}"
 reference_hash="$(tree_hash)"
 if [[ "${fresh_after}" == "${reference_hash}" ]]; then
   ok "fresh base: result is byte-identical to a plain sequential apply"
@@ -127,46 +129,48 @@ else
   bad "fresh base: result differs from a plain sequential apply"
 fi
 
-# --- previous four-patch tree -> only the audio-windows patch is applied -----
+# --- previous five-patch tree -> only the performance patch is applied -------
 echo ""
-echo "== previous four-patch tree -> only audio-windows is applied =="
-reset_tree
-git -C "${TREE}" apply "${LOCAL_PATCH}"
-git -C "${TREE}" apply "${PORTABILITY_PATCH}"
-git -C "${TREE}" apply "${RECOVERY_PATCH}"
-git -C "${TREE}" apply "${TEXTURE_PATCH}"
-incremental_before="$(tree_hash)"
-if run_helper "${STACK[@]}" \
-    >"${WORK}/incremental.log" 2>&1; then
-  ok "previous four-patch tree: helper exits 0"
-else
-  bad "previous four-patch tree: helper failed (see ${WORK}/incremental.log)"
-  sed 's/^/       /' "${WORK}/incremental.log"
-fi
-incremental_after="$(tree_hash)"
-if git -C "${TREE}" apply --reverse --check "${AUDIO_WINDOWS_PATCH}" >/dev/null 2>&1 \
-    && ! git -C "${TREE}" apply --check "${AUDIO_WINDOWS_PATCH}" >/dev/null 2>&1; then
-  ok "previous four-patch tree: audio-windows applied exactly once"
-else
-  bad "previous four-patch tree: audio-windows not applied exactly once"
-fi
-# The four already-present patches must have been untouched: the result equals
-# applying only the audio-windows patch to the four-patch tree.
+echo "== previous five-patch tree -> only performance is applied =="
 reset_tree
 git -C "${TREE}" apply "${LOCAL_PATCH}"
 git -C "${TREE}" apply "${PORTABILITY_PATCH}"
 git -C "${TREE}" apply "${RECOVERY_PATCH}"
 git -C "${TREE}" apply "${TEXTURE_PATCH}"
 git -C "${TREE}" apply "${AUDIO_WINDOWS_PATCH}"
+incremental_before="$(tree_hash)"
+if run_helper "${STACK[@]}" \
+    >"${WORK}/incremental.log" 2>&1; then
+  ok "previous five-patch tree: helper exits 0"
+else
+  bad "previous five-patch tree: helper failed (see ${WORK}/incremental.log)"
+  sed 's/^/       /' "${WORK}/incremental.log"
+fi
+incremental_after="$(tree_hash)"
+if git -C "${TREE}" apply --reverse --check "${PERFORMANCE_PATCH}" >/dev/null 2>&1 \
+    && ! git -C "${TREE}" apply --check "${PERFORMANCE_PATCH}" >/dev/null 2>&1; then
+  ok "previous five-patch tree: performance applied exactly once"
+else
+  bad "previous five-patch tree: performance not applied exactly once"
+fi
+# The five already-present patches must have been untouched: the result equals
+# applying only the performance patch to the five-patch tree.
+reset_tree
+git -C "${TREE}" apply "${LOCAL_PATCH}"
+git -C "${TREE}" apply "${PORTABILITY_PATCH}"
+git -C "${TREE}" apply "${RECOVERY_PATCH}"
+git -C "${TREE}" apply "${TEXTURE_PATCH}"
+git -C "${TREE}" apply "${AUDIO_WINDOWS_PATCH}"
+git -C "${TREE}" apply "${PERFORMANCE_PATCH}"
 incremental_reference="$(tree_hash)"
 if [[ "${incremental_after}" == "${incremental_reference}" ]]; then
-  ok "previous four-patch tree: present patches left unchanged, audio-windows added"
+  ok "previous five-patch tree: present patches left unchanged, performance added"
 else
-  bad "previous four-patch tree: result differs from applying only audio-windows"
+  bad "previous five-patch tree: result differs from applying only performance"
 fi
 
 # Every older valid prefix must also advance to the same complete stack.
-for prefix_count in 1 2 3 4; do
+for prefix_count in 1 2 3 4 5; do
   reset_tree
   for (( i=0; i<prefix_count; ++i )); do
     git -C "${TREE}" apply "${STACK[i]}"

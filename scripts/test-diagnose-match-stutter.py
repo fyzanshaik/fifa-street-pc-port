@@ -788,6 +788,273 @@ class StutterAnalyzerTests(unittest.TestCase):
         self.assertEqual(kept["details"]["game_log"]["source"], str(game))
         self.assertEqual(kept["details"]["console_log"]["source"], str(console))
 
+    def test_vulkan_resolve_wait_parsing_aggregation_sorting_and_absent(self):
+        game = self.dir / "game-resolve.log"
+        entries = [
+            (BASE_EPOCH + 0.0,
+             "Vulkan resolve wait: key=81AB456000100000 calls=4 wait=12.50ms"),
+            (BASE_EPOCH + 1.0,
+             "Vulkan resolve wait: key=81ab456000100000 calls=2 wait=7.25ms"),
+            (BASE_EPOCH + 2.0,
+             "Vulkan resolve wait: key=0040000000040000 calls=10 wait=30.00ms"),
+            (BASE_EPOCH + 3.0,
+             "Vulkan resolve wait: key=0040000000040000 calls=1 wait=5.00ms"),
+        ]
+        for index in range(18):
+            address = 0x10000000 + index
+            key = "{:016X}".format((address << 32) | 0x1000)
+            entries.append((
+                BASE_EPOCH + 4.0 + index,
+                "Vulkan resolve wait: key={} calls=1 wait=0.10ms".format(key)))
+        write_game_log(game, entries)
+
+        report = STUTTER.analyze(game_log_path=game)
+        resolve = report["details"]["game_log"]["resolve_waits"]
+        self.assertTrue(resolve["present"])
+        self.assertEqual(resolve["total_reports"], 22)
+        self.assertEqual(resolve["total_calls"], 35)
+        self.assertAlmostEqual(resolve["total_wait_ms"], 56.55, places=3)
+        self.assertEqual(len(resolve["top_keys"]), 16)
+        top_b = resolve["top_keys"][0]
+        self.assertEqual(top_b["key"], "0040000000040000")
+        self.assertEqual(top_b["address"], "0x00400000")
+        self.assertEqual(top_b["length"], 0x00040000)
+        self.assertEqual(top_b["length_mib"], 0.25)
+        self.assertEqual(top_b["reports"], 2)
+        self.assertEqual(top_b["calls"], 11)
+        self.assertEqual(top_b["total_wait_ms"], 35.0)
+        self.assertEqual(top_b["mean_wait_ms"], round(35.0 / 11, 3))
+        self.assertEqual(top_b["max_report_wait_ms"], 30.0)
+        top_a = resolve["top_keys"][1]
+        self.assertEqual(top_a["key"], "81AB456000100000")
+        self.assertEqual(top_a["address"], "0x81AB4560")
+        self.assertEqual(top_a["length"], 0x00100000)
+        self.assertEqual(top_a["length_mib"], 1.0)
+        self.assertEqual(top_a["reports"], 2)
+        self.assertEqual(top_a["calls"], 6)
+        self.assertEqual(top_a["total_wait_ms"], 19.75)
+        self.assertEqual(top_a["mean_wait_ms"], round(19.75 / 6, 3))
+        self.assertEqual(top_a["max_report_wait_ms"], 12.5)
+        totals = [item["total_wait_ms"] for item in resolve["top_keys"]]
+        self.assertEqual(totals, sorted(totals, reverse=True))
+        gpu_summary = report["axes"]["gpu_stalls"]["summary"]
+        self.assertEqual(gpu_summary["resolve_waits"], resolve)
+
+        old_game = self.dir / "game-old.log"
+        write_game_log(old_game, [
+            (BASE_EPOCH + 0.0,
+             "audio endpoint 'MacBook Air Speakers': 6 ch, 48000 Hz, format 0x8120; submitting 6 ch"),
+        ])
+        old_report = STUTTER.analyze(game_log_path=old_game)
+        old_resolve = old_report["details"]["game_log"]["resolve_waits"]
+        self.assertFalse(old_resolve["present"])
+        self.assertEqual(old_resolve["total_reports"], 0)
+        self.assertEqual(old_resolve["total_calls"], 0)
+        self.assertEqual(old_resolve["total_wait_ms"], 0)
+        self.assertEqual(old_resolve["top_keys"], [])
+        self.assertEqual(
+            old_report["axes"]["gpu_stalls"]["summary"]["resolve_waits"],
+            old_resolve)
+
+    def test_host_health_summary_transitions_vm_deltas_partial_and_absent(self):
+        live_path = self.dir / "live-health.jsonl"
+        health_rows = [
+            {
+                "thermal_state": "nominal",
+                "low_power_mode": False,
+                "page_size_bytes": 16384,
+                "compressions": 100,
+                "decompressions": 10,
+                "swapins": 0,
+                "swapouts": 0,
+                "pageouts": 5,
+            },
+            {
+                "thermal_state": "nominal",
+                "low_power_mode": False,
+                "page_size_bytes": 16384,
+                "compressions": 150,
+                "decompressions": 12,
+                "swapins": 1,
+                "swapouts": 0,
+                "pageouts": 7,
+            },
+            {
+                "thermal_state": "fair",
+                "low_power_mode": False,
+                "page_size_bytes": 16384,
+                "compressions": 160,
+                "decompressions": 15,
+                "swapins": 1,
+                "swapouts": 0,
+                "pageouts": 7,
+            },
+            {
+                "thermal_state": "serious",
+                "low_power_mode": True,
+                "page_size_bytes": 16384,
+                "compressions": 400,
+                "decompressions": 18,
+                "swapins": 2,
+                "swapouts": 3,
+                "pageouts": 8,
+            },
+            {
+                "thermal_state": "nominal",
+                "low_power_mode": False,
+                "page_size_bytes": 16384,
+                "compressions": 410,
+                "decompressions": 20,
+                "swapins": 2,
+                "swapouts": 3,
+                "pageouts": 9,
+            },
+        ]
+        mono_offsets_s = [0, 1, 2, 6, 7]
+        samples = []
+        for index, offset_s in enumerate(mono_offsets_s):
+            sample = live_sample(
+                BASE_EPOCH + offset_s,
+                MONO_BASE_NS + offset_s * 1_000_000_000,
+                100.0, 500 * 1024, "0:{:02d}.00".format(offset_s))
+            sample["host_health"] = health_rows[index]
+            samples.append(sample)
+        write_jsonl_rows(live_path, samples)
+
+        report = STUTTER.analyze(live_samples_path=live_path)
+        health = report["details"]["live_samples"]["host_health"]
+        self.assertTrue(health["present"])
+        self.assertEqual(health["sample_count"], 5)
+        self.assertEqual(health["thermal_counts"],
+                         {"fair": 1, "nominal": 3, "serious": 1})
+        self.assertEqual(health["thermal_transitions"], [
+            {"mono_ns": MONO_BASE_NS + 2_000_000_000, "elapsed_s": 2.0,
+             "from": "nominal", "to": "fair"},
+            {"mono_ns": MONO_BASE_NS + 6_000_000_000, "elapsed_s": 6.0,
+             "from": "fair", "to": "serious"},
+            {"mono_ns": MONO_BASE_NS + 7_000_000_000, "elapsed_s": 7.0,
+             "from": "serious", "to": "nominal"},
+        ])
+        self.assertEqual(health["low_power_mode_seen"], [False, True])
+        self.assertEqual(health["vm_deltas"]["compressions"], {
+            "total_delta": 310,
+            "non_monotonic": False,
+            "max_interval_delta": 240,
+            "max_interval_elapsed_s": 6.0,
+            "max_interval_dt_s": 4.0,
+        })
+        self.assertEqual(health["vm_deltas"]["decompressions"], {
+            "total_delta": 10,
+            "non_monotonic": False,
+            "max_interval_delta": 3,
+            "max_interval_elapsed_s": 2.0,
+            "max_interval_dt_s": 1.0,
+        })
+        self.assertEqual(health["vm_deltas"]["swapins"], {
+            "total_delta": 2,
+            "non_monotonic": False,
+            "max_interval_delta": 1,
+            "max_interval_elapsed_s": 1.0,
+            "max_interval_dt_s": 1.0,
+        })
+        self.assertEqual(health["vm_deltas"]["swapouts"], {
+            "total_delta": 3,
+            "non_monotonic": False,
+            "max_interval_delta": 3,
+            "max_interval_elapsed_s": 6.0,
+            "max_interval_dt_s": 4.0,
+        })
+        self.assertEqual(health["vm_deltas"]["pageouts"], {
+            "total_delta": 4,
+            "non_monotonic": False,
+            "max_interval_delta": 2,
+            "max_interval_elapsed_s": 1.0,
+            "max_interval_dt_s": 1.0,
+        })
+        callback_summary = report["axes"]["callback_and_scheduling"]["summary"]
+        self.assertEqual(callback_summary["host_health"], health)
+
+        partial_live = self.dir / "live-health-partial.jsonl"
+        partial_rows = [
+            {"thermal_state": "nominal", "low_power_mode": None,
+             "page_size_bytes": None, "compressions": 5,
+             "decompressions": None},
+            {"thermal_state": None, "compressions": 8},
+            {"thermal_state": "serious", "compressions": 7},
+            {"thermal_state": None, "low_power_mode": True,
+             "compressions": 7, "decompressions": 2},
+            {"thermal_state": None, "low_power_mode": None,
+             "page_size_bytes": None, "compressions": None,
+             "decompressions": None, "swapins": None, "swapouts": None,
+             "pageouts": None},
+        ]
+        partial_samples = []
+        for index, health_row in enumerate(partial_rows):
+            sample = live_sample(
+                BASE_EPOCH + 10 + index,
+                MONO_BASE_NS + (10 + index) * 1_000_000_000,
+                100.0, 500 * 1024, "0:{:02d}.00".format(10 + index))
+            sample["host_health"] = health_row
+            partial_samples.append(sample)
+        write_jsonl_rows(partial_live, partial_samples)
+        partial = STUTTER.parse_live_samples(partial_live)["host_health"]
+        self.assertTrue(partial["present"])
+        self.assertEqual(partial["sample_count"], 4)
+        self.assertEqual(partial["thermal_counts"], {"nominal": 1, "serious": 1})
+        self.assertEqual(partial["thermal_transitions"], [{
+            "mono_ns": MONO_BASE_NS + 12_000_000_000,
+            "elapsed_s": 2.0,
+            "from": "nominal",
+            "to": "serious",
+        }])
+        self.assertEqual(partial["low_power_mode_seen"], [True])
+        self.assertEqual(partial["vm_deltas"]["compressions"], {
+            "total_delta": None,
+            "non_monotonic": True,
+            "max_interval_delta": 3,
+            "max_interval_elapsed_s": 1.0,
+            "max_interval_dt_s": 1.0,
+        })
+        self.assertEqual(partial["vm_deltas"]["decompressions"], {
+            "total_delta": 0,
+            "non_monotonic": False,
+            "max_interval_delta": None,
+            "max_interval_elapsed_s": None,
+            "max_interval_dt_s": None,
+        })
+        for field in ("swapins", "swapouts", "pageouts"):
+            self.assertEqual(partial["vm_deltas"][field], {
+                "total_delta": None,
+                "non_monotonic": None,
+                "max_interval_delta": None,
+                "max_interval_elapsed_s": None,
+                "max_interval_dt_s": None,
+            })
+
+        old_live = self.dir / "live-health-absent.jsonl"
+        write_jsonl_rows(old_live, [
+            live_sample(BASE_EPOCH + 20, MONO_BASE_NS + 20_000_000_000,
+                        100.0, 500 * 1024, "0:20.00"),
+            live_sample(BASE_EPOCH + 21, MONO_BASE_NS + 21_000_000_000,
+                        101.0, 500 * 1024, "0:21.00"),
+        ])
+        old_report = STUTTER.analyze(live_samples_path=old_live)
+        old_health = old_report["details"]["live_samples"]["host_health"]
+        self.assertFalse(old_health["present"])
+        self.assertEqual(old_health["sample_count"], 0)
+        self.assertEqual(old_health["thermal_counts"], {})
+        self.assertEqual(old_health["thermal_transitions"], [])
+        self.assertEqual(old_health["low_power_mode_seen"], [])
+        for field in ("compressions", "decompressions", "swapins",
+                      "swapouts", "pageouts"):
+            self.assertEqual(old_health["vm_deltas"][field], {
+                "total_delta": None,
+                "non_monotonic": None,
+                "max_interval_delta": None,
+                "max_interval_elapsed_s": None,
+                "max_interval_dt_s": None,
+            })
+
     def test_cli_json_out_json_only_and_human_summary(self):
         runtime = self.runtime_fixture([
             audio_row(0),

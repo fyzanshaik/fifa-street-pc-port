@@ -132,6 +132,8 @@ cat > "${CONTENTS}/Info.plist" <<EOF
 	<string>public.app-category.games</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>${MIN_MACOS}</string>
+	<key>NSAppSleepDisabled</key>
+	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
