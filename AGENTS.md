@@ -131,7 +131,11 @@ If the owner wants to play, stop the supervised game and let them use
 normal input. Do not silently switch back to automation or record a human
 demonstration. Use the [two-controller guide](docs/AGENT-PLAY.md#two-virtual-controllers)
 for `--dual`, verify each side visually and check that both selections
-are live. The local loop uses rules. Keep these results separate from
+are live. For active play on Adidas Z5, use the [local play loop](docs/AGENT-PLAY.md#local-play-loop).
+Confirm both selected players, sides and direction first. Use a single
+`--continuous` client for at most 15 seconds at a time. Check `release_all`
+and the current state before another burst. Stream acknowledgements alone
+do not prove driver reads. The local loop uses rules. Keep these results separate from
 [model comparisons](docs/AGENT-EXPERIMENT.md). Never queue menu navigation.
 
 ## Experimental pitch observations
@@ -163,7 +167,8 @@ capture and inspect the current state before issuing another command.
 - Ordered production stack: `rexglue-macos-base.patch`, then
   `rexglue-macos-portability.patch`, then `rexglue-macos-drawable-recovery.patch`,
   then `rexglue-macos-texture-fetch.patch` (focused upstream Vulkan decoder fix),
-  then `rexglue-macos-audio-windows.patch` (opt-in diagnostic counters).
+  then `rexglue-macos-audio-windows.patch` (opt-in diagnostic counters),
+  then `rexglue-macos-performance.patch` (runtime and GPU changes).
   Use `scripts/rexglue-patches.sh`; do not apply old presentation/input experiment
   patches on top or decide stack state from one reverse-check.
 - Mac uses Vulkan/MoltenVK, synchronous queue submission, unpaced **host**
@@ -209,6 +214,12 @@ Run checks appropriate to the change, and capture exact commands/results:
 
 ```sh
 bash scripts/test-macos-patch-sequence.sh
+bash scripts/test-macos-perf-fixes.sh
+bash scripts/test-macos-adaptive-some.sh
+bash scripts/test-macos-spin-option.sh
+bash scripts/test-macos-spin-hooks.sh
+python3 scripts/test-match-host-health.py
+python3 scripts/test-diagnose-match-stutter.py
 bash scripts/test-macos-vulkan-texture-fetch.sh
 bash scripts/test-macos-native-libc.sh
 bash scripts/test-macos-drawable-recovery.sh

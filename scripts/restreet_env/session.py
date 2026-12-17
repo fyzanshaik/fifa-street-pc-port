@@ -31,6 +31,7 @@ NATIVE_GUEST_MODULE = "Contents/MacOS/libfifastreet_fifadllzf_xex.dylib"
 NATIVE_LIBC_MARKER = b"REX_NATIVE_LIBC_HOOKS"
 PITCH_FILE_NAME = "pitch.bin"
 PITCH_FILE_MARKER = b"RESTREET_PITCH_FILE"
+SPIN_SLEEP_MARKER = b"RESTREET_SPIN_SLEEP"
 AGENT_CHECK = SCRIPTS / "run-macos-agent-check.py"
 
 MIN_SECONDS = 30.0
@@ -47,6 +48,9 @@ CAPTURE_METADATA_MAX_BYTES = 4096
 CAPTURE_FRAME_RE = re.compile(r"^frame=(0|[1-9][0-9]*)(?: |$)")
 MIN_HOLD_MS = 40
 MAX_HOLD_MS = 3000
+MIN_TTL_MS = 100
+MAX_TTL_MS = 1500
+DEFAULT_TTL_MS = 350
 PRESETS = ("normal", "native")
 MAX_CONTROL_REQUEST_BYTES = 8192
 MAX_CONTROL_RESPONSE_BYTES = 65536
@@ -190,6 +194,14 @@ def validate_preset(preset):
     return preset
 
 
+def validate_ttl_ms(ttl_ms):
+    if isinstance(ttl_ms, bool) or not isinstance(ttl_ms, int):
+        raise SessionError("ttl_ms must be an integer")
+    if not MIN_TTL_MS <= ttl_ms <= MAX_TTL_MS:
+        raise SessionError("ttl_ms must be between 100 and 1500")
+    return ttl_ms
+
+
 def _file_contains(path, marker):
     try:
         if not path.is_file():
@@ -216,7 +228,11 @@ def has_pitch_telemetry_module(app):
     return _file_contains(Path(app) / NATIVE_GUEST_MODULE, PITCH_FILE_MARKER)
 
 
-def resolve_app(app, preset, telemetry=False):
+def has_spin_sleep_module(app):
+    return _file_contains(Path(app) / NATIVE_GUEST_MODULE, SPIN_SLEEP_MARKER)
+
+
+def resolve_app(app, preset, telemetry=False, spin_sleep=False):
     preset = validate_preset(preset)
     if app is not None and not str(app).strip():
         raise SessionError("app path is empty")
@@ -235,6 +251,8 @@ def resolve_app(app, preset, telemetry=False):
         resolved = target.resolve()
     if telemetry and not has_pitch_telemetry_module(resolved):
         raise SessionError("telemetry requires a pitch-capable guest module")
+    if spin_sleep and not has_spin_sleep_module(resolved):
+        raise SessionError("spin_sleep requires a spin-capable guest module")
     return resolved
 
 
@@ -366,6 +384,17 @@ def normalize_pair_fields(first, second):
     second_action = _normalize_action_payload(second, False)
     if first_action["hold_ms"] != second_action["hold_ms"]:
         raise SessionError("pair actions must have equal hold_ms")
+    return first_action, second_action
+
+
+def normalize_stream_pair_fields(first, second):
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        raise SessionError("invalid stream_pair action")
+    for payload in (first, second):
+        if "player" in payload:
+            raise SessionError("stream_pair action must not include player")
+    first_action = _normalize_action_payload(first, False)
+    second_action = _normalize_action_payload(second, False)
     return first_action, second_action
 
 
@@ -917,6 +946,29 @@ class SessionSupervisor:
                     first_raw, second_raw, {"ok": False, "error": str(exc)})
                 raise
             return self.act_pair(first, second)
+        if command == "stream_pair":
+            if set(request) - {"cmd", "first", "second", "ttl_ms"}:
+                raise SessionError("unexpected control field")
+            if "first" not in request or "second" not in request:
+                raise SessionError("stream_pair requires first and second")
+            first_raw = request.get("first")
+            second_raw = request.get("second")
+            ttl_raw = request.get("ttl_ms", DEFAULT_TTL_MS)
+            try:
+                ttl_ms = validate_ttl_ms(ttl_raw)
+                first, second = normalize_stream_pair_fields(
+                    first_raw, second_raw
+                )
+            except SessionError as exc:
+                self._record_stream_action(
+                    first_raw, second_raw, ttl_raw,
+                    {"ok": False, "error": str(exc)})
+                raise
+            return self.stream_pair(first, second, ttl_ms)
+        if command == "release_all":
+            if set(request) != {"cmd"}:
+                raise SessionError("unexpected control field")
+            return self.release_all()
         raise SessionError("unsupported command")
 
     def _check_live(self, hold_ms, player=0):
@@ -993,6 +1045,47 @@ class SessionSupervisor:
             self._record_pair_action(first, second, result)
             return result
 
+    def stream_pair(self, first, second, ttl_ms=DEFAULT_TTL_MS):
+        with self._action_lock:
+            if not self.dual:
+                result = {"ok": False, "error": "stream_pair requires a dual session"}
+                self._record_stream_action(first, second, ttl_ms, result)
+                return result
+            error = self._check_live(ttl_ms)
+            if error is not None:
+                result = {"ok": False, "error": error}
+                self._record_stream_action(first, second, ttl_ms, result)
+                return result
+            try:
+                result = self.pad.stream_pair(first, second, ttl_ms=ttl_ms)
+            except Exception as exc:
+                result = {"ok": False, "error": f"pad error: {exc}"}
+            if not isinstance(result, dict):
+                result = {"ok": False, "error": "invalid pad response"}
+            self._record_stream_action(first, second, ttl_ms, result)
+            return result
+
+    def release_all(self):
+        with self._action_lock:
+            if self.pad is None:
+                result = {"ok": False, "error": "pad not ready"}
+            else:
+                try:
+                    result = self.pad.release_all()
+                except Exception as exc:
+                    result = {"ok": False, "error": f"pad error: {exc}"}
+                if not isinstance(result, dict):
+                    result = {"ok": False, "error": "invalid pad response"}
+            self._record_release_action(result)
+            return result
+
+    def _write_action_entry(self, entry):
+        with self._log_lock:
+            with self.action_log.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, sort_keys=True) + "\n")
+                handle.flush()
+            self._action_count += 1
+
     def _record_action(self, fields, result, player=0):
         entry = {"time": round(wall_time(), 3), "session_id": self.session_id,
                  "player": player}
@@ -1008,11 +1101,7 @@ class SessionSupervisor:
                 error = result.get("error")
                 if isinstance(error, str):
                     entry["error"] = error[:512]
-        with self._log_lock:
-            with self.action_log.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(entry, sort_keys=True) + "\n")
-                handle.flush()
-            self._action_count += 1
+        self._write_action_entry(entry)
 
     def _record_pair_action(self, first, second, result):
         entry = {"time": round(wall_time(), 3), "session_id": self.session_id}
@@ -1042,11 +1131,48 @@ class SessionSupervisor:
                 error = result.get("error")
                 if isinstance(error, str):
                     entry["error"] = error[:512]
-        with self._log_lock:
-            with self.action_log.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(entry, sort_keys=True) + "\n")
-                handle.flush()
-            self._action_count += 1
+        self._write_action_entry(entry)
+
+    def _record_stream_action(self, first, second, ttl_ms, result):
+        entry = {
+            "time": round(wall_time(), 3),
+            "session_id": self.session_id,
+            "ttl_ms": (
+                ttl_ms
+                if isinstance(ttl_ms, int) and not isinstance(ttl_ms, bool)
+                else None
+            ),
+        }
+        for side, player, fields in (("first", 0, first), ("second", 1, second)):
+            pad_entry = {"player": player}
+            if isinstance(fields, dict):
+                for key in ACTION_FIELDS:
+                    if key in fields:
+                        pad_entry[key] = fields[key]
+            sub = result.get(side) if isinstance(result, dict) else None
+            if isinstance(sub, dict):
+                for key in ("ack_packet", "packet", "ttl_ms"):
+                    if key in sub:
+                        pad_entry[key] = sub[key]
+            entry[side] = pad_entry
+        entry["ok"] = isinstance(result, dict) and result.get("ok") is True
+        if not entry["ok"] and isinstance(result, dict):
+            error = result.get("error")
+            if isinstance(error, str):
+                entry["error"] = error[:512]
+        self._write_action_entry(entry)
+
+    def _record_release_action(self, result):
+        entry = {
+            "time": round(wall_time(), 3),
+            "session_id": self.session_id,
+            "ok": isinstance(result, dict) and result.get("ok") is True,
+        }
+        if not entry["ok"] and isinstance(result, dict):
+            error = result.get("error")
+            if isinstance(error, str):
+                entry["error"] = error[:512]
+        self._write_action_entry(entry)
 
     def status(self):
         with self._state_lock:
@@ -1167,13 +1293,18 @@ class SessionSupervisor:
 
 
 def start_session(seconds, app=None, preset="normal", output=None, telemetry=False,
-                  perf_diag=False, dual=False):
+                  perf_diag=False, dual=False, sync_timing=False,
+                  spin_sleep=False, readback_resolve=None):
     seconds = validate_seconds(seconds)
     preset = validate_preset(preset)
+    if readback_resolve is not None and readback_resolve not in ("full", "some", "fast"):
+        raise SessionError("readback_resolve must be 'full', 'some', or 'fast'")
     lock_fd = acquire_start_lock()
     try:
         return _start_session_locked(
-            seconds, app, preset, output, telemetry, perf_diag, dual)
+            seconds, app, preset, output, telemetry, perf_diag, dual,
+            sync_timing=sync_timing, spin_sleep=spin_sleep,
+            readback_resolve=readback_resolve)
     finally:
         release_start_lock(lock_fd)
 
@@ -1183,8 +1314,14 @@ def _announce(output, payload):
 
 
 def _start_session_locked(seconds, app, preset, output, telemetry=False,
-                          perf_diag=False, dual=False):
-    app_path = resolve_app(app, preset, telemetry=telemetry)
+                          perf_diag=False, dual=False, sync_timing=False,
+                          spin_sleep=False, readback_resolve=None):
+    if sync_timing and not perf_diag:
+        raise SessionError("sync_timing requires perf_diag")
+    if readback_resolve is not None and readback_resolve not in ("full", "some", "fast"):
+        raise SessionError("readback_resolve must be 'full', 'some', or 'fast'")
+    app_path = resolve_app(
+        app, preset, telemetry=telemetry, spin_sleep=spin_sleep)
     preflight_app(app_path)
     output = sys.stdout if output is None else output
     session_id, session_path = create_session_directory()
@@ -1220,6 +1357,12 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False,
             environment["RESTREET_PERF_DIAG"] = str(session_path / "runtime.jsonl")
             arguments.extend(["--vulkan_log_present_timing=true",
                               f"--perf_log_csv={session_path / 'guest-perf.csv'}"])
+            if sync_timing:
+                arguments.append("--vulkan_log_sync_timing=true")
+        if spin_sleep:
+            environment["RESTREET_SPIN_SLEEP"] = "1"
+        if readback_resolve is not None:
+            arguments.append(f"--readback_resolve={readback_resolve}")
         console = (session_path / "console.log").open("wb")
         game = subprocess.Popen(
             arguments, cwd=str(binary.parent), env=environment,
@@ -1241,7 +1384,8 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False,
             "frames": "frames", "action_log": "actions.jsonl",
             "capture_interval_ms": CAPTURE_INTERVAL_MS,
             "telemetry": bool(telemetry), "perf_diag": bool(perf_diag),
-            "dual": bool(dual),
+            "sync_timing": bool(sync_timing), "spin_sleep": bool(spin_sleep),
+            "readback_resolve": readback_resolve, "dual": bool(dual),
             "control_socket": str(control_path),
         })
         initial = supervisor.wait_for_bridge(

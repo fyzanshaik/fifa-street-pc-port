@@ -1,6 +1,6 @@
 # Validation and known limitations
 
-Last updated: **17 December 2026** for Mac support. The Windows section retains
+Last updated: **18 December 2026** for Mac support. The Windows section retains
 the upstream **9 October 2026 / ReStreet v1.1** validation record. This page
 separates what was tested from what was not.
 
@@ -87,7 +87,9 @@ Intermittent slowdown remains under investigation. See the
 | Intel Mac | Untested |
 | Live agent smoke test | Observed changing 1280×720 captures, one virtual pad polled through release, slot 1 refused and exit 0 |
 | [Tool-driven offline play](AGENT-PLAY.md) | Two complete timed matches, both score panels and both restarts verified. Both children exited 0. |
-| Model comparisons and deterministic replay | Open. [Coordinate-based state and control](AGENT-PITCH-STATE.md) is a proposal. |
+| [Two virtual pads](AGENT-PLAY.md#two-virtual-controllers) | Both sides played five-a-side using fresh coordinates. Full dual matches and physical-controller pairs remain open. |
+| [Match performance](MATCH-STUTTER.md) | Stutter reproduced. Fast readback improved output cadence in one run but audio underruns still occurred. |
+| Model comparisons and deterministic replay | Open. [Coordinate-based state](AGENT-PITCH-STATE.md) is experimental and exposes off-camera players. |
 
 Use [BUILDING-MACOS.md](BUILDING-MACOS.md) for installation and
 [CONTROLS-MACOS.md](CONTROLS-MACOS.md) for keys. The single consolidated

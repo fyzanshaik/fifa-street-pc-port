@@ -35,6 +35,8 @@ build_request = GAMEPAD["build_request"]
 
 MIN_HOLD_MS = 40
 MAX_HOLD_MS = 3000
+MIN_TTL_MS = 100
+MAX_TTL_MS = 1500
 STICK_MIN = -1.0
 STICK_MAX = 1.0
 TRIGGER_MIN = 0.0
@@ -161,6 +163,16 @@ def _validate_action(buttons, hold_ms, lx, ly, rx, ry, lt, rt):
         "raw": raw,
         "non_neutral": non_neutral,
     }
+
+
+def _validate_ttl_ms(ttl_ms):
+    if isinstance(ttl_ms, bool) or not isinstance(ttl_ms, int):
+        raise ValueError("ttl_ms must be an integer number of milliseconds")
+    if not MIN_TTL_MS <= ttl_ms <= MAX_TTL_MS:
+        raise ValueError(
+            "ttl_ms must be within {}..{}".format(MIN_TTL_MS, MAX_TTL_MS)
+        )
+    return ttl_ms
 
 
 def _validate_player(player, dual):
@@ -935,6 +947,218 @@ class Pad:
             "hold_elapsed_ms": first_result["hold_elapsed_ms"],
             "error": error,
         }
+
+    def _stream_failure(self, message, ttl_ms):
+        ttl_value = (
+            ttl_ms
+            if isinstance(ttl_ms, int) and not isinstance(ttl_ms, bool)
+            else None
+        )
+
+        def side():
+            return {"ack_packet": None, "packet": None, "ttl_ms": ttl_value}
+
+        return {
+            "ok": False,
+            "first": side(),
+            "second": side(),
+            "error": message,
+        }
+
+    def stream_pair(self, first, second, ttl_ms=350, timeout=None):
+        """Send lease-refreshed slot 0 and slot 1 states without a neutral release."""
+        errors = []
+        first_spec = second_spec = None
+        try:
+            first_spec = _validate_action_dict(first, "first")
+        except ValueError as exc:
+            errors.append(str(exc))
+        try:
+            second_spec = _validate_action_dict(second, "second")
+        except ValueError as exc:
+            errors.append(str(exc))
+        try:
+            ttl_ms = _validate_ttl_ms(ttl_ms)
+        except ValueError as exc:
+            errors.append(str(exc))
+        validated_timeout = timeout
+        if timeout is not None:
+            try:
+                validated_timeout = _positive_finite("timeout", timeout)
+            except ValueError as exc:
+                errors.append(str(exc))
+        if errors:
+            return self._stream_failure("; ".join(errors), ttl_ms)
+        if not self.dual:
+            return self._stream_failure(
+                "stream_pair requires a dual pad", ttl_ms
+            )
+        if self._closed:
+            return self._stream_failure("pad is closed", ttl_ms)
+        if self._connection is None:
+            return self._stream_failure(
+                "bridge connection is not available", ttl_ms
+            )
+        result = {
+            "ok": False,
+            "first": {"ack_packet": None, "packet": None, "ttl_ms": ttl_ms},
+            "second": {"ack_packet": None, "packet": None, "ttl_ms": ttl_ms},
+            "error": None,
+        }
+        try:
+            for player, spec, key in (
+                (0, first_spec, "first"),
+                (1, second_spec, "second"),
+            ):
+                raw = spec["raw"]
+                request = build_request(
+                    COMMAND_SET_STATE,
+                    player,
+                    spec["mask"],
+                    raw["lt"],
+                    raw["rt"],
+                    raw["lx"],
+                    raw["ly"],
+                    raw["rx"],
+                    raw["ry"],
+                    ttl_ms,
+                )
+                self._may_be_held[player] = bool(spec["non_neutral"])
+                response = self._send(request)
+                _buttons, ack_packet = self._check_response(
+                    response,
+                    "stream",
+                    expected_buttons=spec["mask"],
+                    player=player,
+                )
+                self._packets[player] = ack_packet
+                result[key]["ack_packet"] = ack_packet
+                result[key]["packet"] = ack_packet
+        except (PadConnectionError, _BridgeError) as exc:
+            result["error"] = str(exc)
+        except Exception as exc:
+            result["error"] = "{}: {}".format(type(exc).__name__, exc)
+        if result["error"] is not None:
+            try:
+                self.release_all(timeout=validated_timeout)
+            except Exception:
+                pass
+            return result
+        result["ok"] = True
+        return result
+
+    def _release_side(self, player):
+        return {
+            "player": player,
+            "ok": False,
+            "ack_packet": None,
+            "packet": None,
+            "driver_read": False,
+            "changed": False,
+            "error": None,
+        }
+
+    def release_all(self, timeout=None):
+        """Send explicit neutral states and confirm ack plus neutral GET."""
+        sides = {0: self._release_side(0)}
+        if self.dual:
+            sides[1] = self._release_side(1)
+        result = {
+            "ok": False,
+            "first": sides[0],
+            "second": sides.get(1),
+            "error": None,
+        }
+        try:
+            wait = (
+                self.read_timeout
+                if timeout is None
+                else _positive_finite("timeout", timeout)
+            )
+        except ValueError as exc:
+            message = str(exc)
+            result["error"] = message
+            for side in sides.values():
+                side["error"] = message
+            return result
+        if self._closed:
+            message = "pad is closed"
+            result["error"] = message
+            for side in sides.values():
+                side["error"] = message
+            return result
+        if self._connection is None:
+            message = "bridge connection is not available"
+            result["error"] = message
+            for side in sides.values():
+                side["error"] = message
+            return result
+        acks = {}
+        for player, side in sides.items():
+            try:
+                response = self._send(_neutral_request(player))
+                _buttons, ack_packet = self._check_response(
+                    response,
+                    "release",
+                    expected_buttons=0,
+                    player=player,
+                )
+                self._may_be_held[player] = False
+                self._packets[player] = ack_packet
+                side["ack_packet"] = ack_packet
+                side["packet"] = ack_packet
+                acks[player] = ack_packet
+            except PadConnectionError as exc:
+                side["error"] = str(exc)
+            except _BridgeError as exc:
+                side["error"] = str(exc)
+            except Exception as exc:
+                side["error"] = "{}: {}".format(type(exc).__name__, exc)
+        confirmed = set()
+        if acks:
+            predicates = {}
+
+            def make_neutral_read():
+                def neutral_read(buttons_seen, _packet):
+                    if buttons_seen != 0:
+                        raise _BridgeError(
+                            "release: effective buttons 0x{:04x}".format(
+                                buttons_seen
+                            )
+                        )
+                    return True
+
+                return neutral_read
+
+            for player in acks:
+                predicates[player] = make_neutral_read()
+            deadline = time.monotonic() + wait
+            observed, errors = self._poll_players(
+                predicates, deadline, "release"
+            )
+            for player, (_buttons, packet) in observed.items():
+                side = sides[player]
+                side["packet"] = packet
+                side["changed"] = packet != acks[player]
+                side["driver_read"] = side["changed"]
+                self._packets[player] = packet
+                confirmed.add(player)
+            for player, exc in errors.items():
+                sides[player]["error"] = str(exc)
+        messages = []
+        for player, side in sides.items():
+            side["ok"] = (
+                side["error"] is None
+                and player in acks
+                and player in confirmed
+            )
+            if not side["ok"]:
+                if side["error"] is None:
+                    side["error"] = "neutral state not confirmed"
+                messages.append("player {}: {}".format(player, side["error"]))
+        result["ok"] = all(side["ok"] for side in sides.values())
+        result["error"] = "; ".join(messages) if messages else None
+        return result
 
     def close(self):
         """Release any held state and close the persistent connection once."""

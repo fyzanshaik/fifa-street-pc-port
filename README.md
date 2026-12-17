@@ -28,10 +28,10 @@ reproducible Mac game is the foundation.
 | Area | Current state |
 |---|---|
 | Apple Silicon | Native build; boot, menus and playable matches manually checked |
-| Gameplay and audio | Latest feedback reports good gameplay and improved music/menu response |
+| Gameplay and audio | The owner observed match stutter and audio dropouts. [Runtime tests](docs/MATCH-STUTTER.md) track both. |
 | Window resizing | Blank-window defect fixed; owner confirmed resizing works on the tested Mac |
 | Distribution | Source-build preview; no downloadable Mac game binary |
-| Performance | About 25 distinct displayed outputs/sec in late main-menu diagnostics; sustained 60 FPS unverified |
+| Performance | An experimental two-pad run averaged 21.8 new outputs/s in active play with full readback. Sustained 60 FPS remains unverified. |
 | Intel Macs | Untested |
 | AI benchmarks | [One full agent-controlled offline match and restart](docs/AGENT-PLAY.md) verified. Deterministic replay and model comparisons remain open. |
 
@@ -233,7 +233,7 @@ python3 scripts/restreet.py start --seconds 600
 
 Use `observe`, `act`, `status` and `stop` as described in the guide.
 [Two-pad mode](docs/AGENT-PLAY.md#two-virtual-controllers) adds paired
-actions and a local rule-based example. Supervised sessions exclude the
+actions and a [local rule-based loop](docs/AGENT-PLAY.md#local-play-loop) tested at about 15 paired updates per second. Supervised sessions exclude the
 keyboard. For manual play use the [normal controls](docs/CONTROLS-MACOS.md).
 The [optional pitch reader](docs/AGENT-PLAY.md#read-pitch-coordinates)
 exposes player and ball positions as JSON. It needs a separate build and

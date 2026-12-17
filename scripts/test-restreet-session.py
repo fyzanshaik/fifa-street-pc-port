@@ -83,7 +83,7 @@ class FakePad:
 
 
 def make_app(root, name="FIFA Street.app", native_capable=False,
-             pitch_capable=False):
+             pitch_capable=False, spin_capable=False):
     app = Path(root) / name
     macos = app / "Contents/MacOS"
     macos.mkdir(parents=True)
@@ -93,6 +93,8 @@ def make_app(root, name="FIFA Street.app", native_capable=False,
         markers.append(b"REX_NATIVE_LIBC_HOOKS\x00")
     if pitch_capable:
         markers.append(b"RESTREET_PITCH_FILE\x00")
+    if spin_capable:
+        markers.append(b"RESTREET_SPIN_SLEEP\x00")
     module = b"".join(markers) or b"normal-module"
     (macos / "libfifastreet_fifadllzf_xex.dylib").write_bytes(module)
     game_data = macos / "GameData"
@@ -622,6 +624,19 @@ class SessionUnitTests(unittest.TestCase):
             self.assertEqual(S.resolve_app(plain, "normal"), plain.resolve())
             with self.assertRaisesRegex(S.SessionError, "telemetry"):
                 S.resolve_app(plain, "normal", telemetry=True)
+
+    def test_environment_spin_sleep_marker_guard(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            plain = make_app(root / "plain")
+            capable = make_app(root / "spin", spin_capable=True)
+            self.assertFalse(S.has_spin_sleep_module(plain))
+            self.assertTrue(S.has_spin_sleep_module(capable))
+            self.assertEqual(
+                S.resolve_app(capable, "normal", spin_sleep=True), capable.resolve())
+            self.assertEqual(S.resolve_app(plain, "normal"), plain.resolve())
+            with self.assertRaisesRegex(S.SessionError, "spin_sleep"):
+                S.resolve_app(plain, "normal", spin_sleep=True)
 
     def test_environment_dual_mode_opt_in_and_default_isolation(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -1684,6 +1699,137 @@ class SessionCLITests(unittest.TestCase):
                     f"--perf_log_csv={optin_path / 'guest-perf.csv'}", optin_args)
                 optin_meta = json.loads((optin_path / "session.json").read_text())
                 self.assertIs(optin_meta["perf_diag"], True)
+
+    def test_start_sync_timing_opt_in_requires_perf_diag(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            logs = root / "logs"
+            app = make_app(root / "out")
+            spawned = []
+
+            def fake_popen(arguments, **kwargs):
+                spawned.append((arguments, kwargs))
+                return FakeGame(exit_immediately=True, exit_code=0)
+
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "preflight_app", lambda path: None), \
+                 patch.object(S, "create_pad",
+                              side_effect=AssertionError("not ready")), \
+                 patch.object(S.subprocess, "Popen", side_effect=fake_popen), \
+                 patch.object(S, "_stdin_should_monitor", return_value=False):
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(app)])
+                self.assertEqual(code, 1)
+                self.assertEqual(len(spawned), 1)
+                default_path = logs / payload["session_id"]
+                self.assertNotIn(
+                    "--vulkan_log_sync_timing=true", spawned[0][0])
+                default_meta = json.loads(
+                    (default_path / "session.json").read_text())
+                self.assertIs(default_meta["sync_timing"], False)
+
+                before = set(logs.iterdir())
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(app),
+                    "--sync-timing"])
+                self.assertEqual(code, 1)
+                self.assertFalse(payload["ok"])
+                self.assertEqual(
+                    payload["error"], "sync_timing requires perf_diag")
+                self.assertEqual(len(spawned), 1)
+                self.assertEqual(set(logs.iterdir()), before)
+
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(app),
+                    "--perf-diag", "--sync-timing"])
+                self.assertEqual(code, 1)
+                self.assertEqual(len(spawned), 2)
+                optin_path = logs / payload["session_id"]
+                optin_args = spawned[1][0]
+                self.assertIn("--vulkan_log_present_timing=true", optin_args)
+                self.assertIn(
+                    f"--perf_log_csv={optin_path / 'guest-perf.csv'}", optin_args)
+                self.assertIn("--vulkan_log_sync_timing=true", optin_args)
+                optin_meta = json.loads(
+                    (optin_path / "session.json").read_text())
+                self.assertIs(optin_meta["perf_diag"], True)
+                self.assertIs(optin_meta["sync_timing"], True)
+
+                with patch.object(S, "preflight_app",
+                                  side_effect=AssertionError("preflight reached")):
+                    with self.assertRaisesRegex(
+                            S.SessionError, "sync_timing requires perf_diag"):
+                        S.start_session(30, app=app, sync_timing=True)
+
+    def test_start_spin_sleep_and_readback_resolve_opt_in(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            logs = root / "logs"
+            app = make_app(root / "out", spin_capable=True)
+            plain = make_app(root / "plain")
+            spawned = []
+            preflights = []
+
+            def fake_popen(arguments, **kwargs):
+                spawned.append((arguments, kwargs))
+                return FakeGame(exit_immediately=True, exit_code=0)
+
+            def fake_preflight(path):
+                preflights.append(path)
+
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "preflight_app", side_effect=fake_preflight), \
+                 patch.object(S, "create_pad",
+                              side_effect=AssertionError("not ready")), \
+                 patch.object(S.subprocess, "Popen", side_effect=fake_popen), \
+                 patch.object(S, "_stdin_should_monitor", return_value=False):
+                # Default: neither RESTREET_SPIN_SLEEP nor --readback_resolve passed
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(app)])
+                self.assertEqual(code, 1)
+                self.assertEqual(len(spawned), 1)
+                self.assertNotIn("RESTREET_SPIN_SLEEP", spawned[0][1]["env"])
+                self.assertFalse(any(
+                    str(a).startswith("--readback_resolve=") for a in spawned[0][0]))
+                meta0 = json.loads(
+                    (logs / payload["session_id"] / "session.json").read_text())
+                self.assertIs(meta0["spin_sleep"], False)
+                self.assertIsNone(meta0["readback_resolve"])
+
+                # Opt-in --spin-sleep and --readback-resolve={full,some,fast}
+                for mode in ("full", "some", "fast"):
+                    code, payload, _ = run_cli([
+                        "start", "--seconds", "30", "--app", str(app),
+                        "--spin-sleep", "--readback-resolve", mode])
+                    self.assertEqual(code, 1)
+                    args, kwargs = spawned[-1]
+                    self.assertEqual(kwargs["env"].get("RESTREET_SPIN_SLEEP"), "1")
+                    self.assertIn(f"--readback_resolve={mode}", args)
+                    meta = json.loads(
+                        (logs / payload["session_id"] / "session.json").read_text())
+                    self.assertIs(meta["spin_sleep"], True)
+                    self.assertEqual(meta["readback_resolve"], mode)
+
+                # Missing marker fails before preflight and launch.
+                count = len(spawned)
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(plain),
+                    "--spin-sleep"])
+                self.assertEqual(code, 1)
+                self.assertFalse(payload["ok"])
+                self.assertIn("spin_sleep", payload["error"])
+                self.assertEqual(len(spawned), count)
+                self.assertEqual(len(preflights), count)
+                with self.assertRaisesRegex(S.SessionError, "spin_sleep"):
+                    S.start_session(30, app=plain, spin_sleep=True)
+                self.assertEqual(len(spawned), count)
+                self.assertEqual(len(preflights), count)
+
+                with patch.object(S, "preflight_app",
+                                  side_effect=AssertionError("preflight reached")):
+                    with self.assertRaisesRegex(
+                            S.SessionError, "readback_resolve"):
+                        S.start_session(30, app=app, readback_resolve="none")
 
     def test_single_session_cli_refuses_pair_and_player1_before_send(self):
         with tempfile.TemporaryDirectory() as raw:

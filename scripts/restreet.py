@@ -41,6 +41,12 @@ def build_parser():
     start.add_argument("--app", type=Path, default=None)
     start.add_argument("--preset", choices=S.PRESETS, default="normal")
     start.add_argument("--perf-diag", action="store_true", help="collect runtime and presentation timing")
+    start.add_argument("--sync-timing", action="store_true", default=False,
+                       help="enable Vulkan resolve/GPU sync timing logs; requires --perf-diag")
+    start.add_argument("--spin-sleep", action="store_true", default=False,
+                       help="opt-in guest spin-sleep hooks (RESTREET_SPIN_SLEEP=1)")
+    start.add_argument("--readback-resolve", choices=("full", "some", "fast"), default=None,
+                       help="opt-in per-run --readback_resolve override for controlled A/B tests")
     start.add_argument("--telemetry", action="store_true", default=False,
                        help="enable guest pitch telemetry in the session directory")
     start.add_argument("--dual", action="store_true", default=False,
@@ -83,6 +89,20 @@ def build_parser():
     pair.add_argument("--second", required=True,
                       help='JSON action object for player 1, e.g. {"lx":0.9,"hold_ms":180}')
 
+    stream_pair = subparsers.add_parser(
+        "stream-pair",
+        help="send lease-refreshed virtual-pad states in a dual session")
+    stream_pair.add_argument("--session", required=True)
+    stream_pair.add_argument("--first", required=True,
+                             help='JSON action object for player 0')
+    stream_pair.add_argument("--second", required=True,
+                             help='JSON action object for player 1')
+    stream_pair.add_argument("--ttl-ms", type=int, default=S.DEFAULT_TTL_MS)
+
+    release = subparsers.add_parser(
+        "release", help="release virtual pads to neutral")
+    release.add_argument("--session", required=True)
+
     stop = subparsers.add_parser("stop", help="ask the supervisor to stop gracefully")
     stop.add_argument("--session", required=True)
 
@@ -94,7 +114,9 @@ def build_parser():
 def command_start(args):
     return S.start_session(args.seconds, app=args.app, preset=args.preset,
                            telemetry=args.telemetry, perf_diag=args.perf_diag,
-                           dual=args.dual)
+                           dual=args.dual, sync_timing=args.sync_timing,
+                           spin_sleep=args.spin_sleep,
+                           readback_resolve=args.readback_resolve)
 
 
 def command_pitch(args):
@@ -205,6 +227,37 @@ def command_pair(args):
     return 0 if response.get("ok") is True else 1
 
 
+def command_stream_pair(args):
+    session_id = S.validate_session_id(args.session)
+    first_raw = _parse_pair_action(args.first, "first")
+    second_raw = _parse_pair_action(args.second, "second")
+    ttl_ms = S.validate_ttl_ms(args.ttl_ms)
+    first, second = S.normalize_stream_pair_fields(first_raw, second_raw)
+    _, meta, socket_path = S.control_socket_path(session_id)
+    if meta.get("dual") is not True:
+        raise S.SessionError("stream_pair requires a dual session")
+    S.require_live_metadata(meta, hold_ms=ttl_ms)
+    timeout = max(5.0, ttl_ms / 1000.0 + 10.0)
+    response = S.send_control_request(
+        socket_path,
+        {"cmd": "stream_pair", "first": first, "second": second,
+         "ttl_ms": ttl_ms},
+        timeout=timeout)
+    emit(response)
+    return 0 if response.get("ok") is True else 1
+
+
+def command_release(args):
+    session_id = S.validate_session_id(args.session)
+    _, meta, socket_path = S.control_socket_path(session_id)
+    if meta.get("state") != "running":
+        raise S.SessionError("session is not running")
+    response = S.send_control_request(
+        socket_path, {"cmd": "release_all"}, timeout=5.0)
+    emit(response)
+    return 0 if response.get("ok") is True else 1
+
+
 def command_stop(args):
     session_id = S.validate_session_id(args.session)
     _, meta, socket_path = S.control_socket_path(session_id)
@@ -275,6 +328,8 @@ def main(argv=None):
         "capture": command_capture,
         "act": command_act,
         "pair": command_pair,
+        "stream-pair": command_stream_pair,
+        "release": command_release,
         "stop": command_stop,
         "status": command_status,
     }

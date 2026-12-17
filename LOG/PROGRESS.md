@@ -1,6 +1,6 @@
 # ReStreet macOS — progress, findings and diagnostics
 
-Last updated: 17 December 2026. This is the consolidated engineering record for
+Last updated: 18 December 2026. This is the consolidated engineering record for
 [fyzanshaik's Mac fork](https://github.com/fyzanshaik/fifa-street-pc-port/tree/main)
 of [SamuelitoDaVila's ReStreet](https://github.com/samuelit0davila/fifa-street-pc-port).
 Read this before resuming optimization. The original Windows work and licenses
@@ -10,10 +10,11 @@ are credited in [README.md](../README.md).
 
 We started with a Mac-only machine, a game that could not reliably build/boot,
 black-screen reports, an unresponsive autosave prompt, severe menu delay and
-broken-sounding audio. The native port now reaches matches. Latest owner
-feedback: gameplay is good/everything fine; the rebuilt normal-clock menu has
-improved music and movement. Performance investigation resumed in December,
-alongside [upstream integration and agent checks](../docs/MACOS-CHECKPOINTS.md).
+broken-sounding audio. The native port now reaches matches.
+The owner reported intermittent buffering, visible stutter and a recovered
+freeze during December keyboard play. Keep profiling separate from human
+sessions. See [match measurements](../docs/MATCH-STUTTER.md) and
+[upstream integration](../docs/MACOS-CHECKPOINTS.md).
 
 The longer-term objective is human-versus-AI and AI-versus-AI agentic benchmarks.
 The experimental local control/capture seams are groundwork, not completed model
@@ -27,6 +28,82 @@ Intel Macs and sustained 60 FPS remain incompletely validated. Latest late
 main-menu measurements are about 25 new displayed outputs/s, not proof of 60 FPS
 or a measurement of simulation tick rate. Good gameplay is a human observation,
 not an unattended full-match regression suite.
+
+## December 18 — performance review and two-pad play
+
+The previous full-readback candidate had only 22.31 seconds of active
+play. Its reduced aggregate CPU use warranted a longer check. Menu-only
+results could not establish an App Nap fix or faster gameplay.
+
+- Reviewed and exported the sixth patch against the pinned SDK with the
+  first five applied. It covers scheduling, SDL queue lock scope, presenter
+  waits, the window-paint timing marker, coherent mappings, completed-buffer
+  eviction, lower log volume and experimental adaptive readback. Serialized
+  observer replacement with guest invalidation. A delayed reader must check
+  the completed submission and actual byte count before CPU access. Otherwise
+  a required copy waits for the current slot. A skipped copy cannot count
+  as a refresh. Preserved guest timing, audio queue size and full readback.
+- Added the missing build switch and module checks for the optional spin
+  sleeps. The first local incremental configure attempted code generation
+  against an unexpanded input placeholder. Reused the verified generated
+  objects and third-party build products in an isolated build instead.
+  The real GPU build caught a protected nested type referenced by an
+  external helper that the extracted fixture had accepted. Deducing its
+  type fixed the build. Rebuilt the host, runtime, GPU plugin and hooks,
+  relinked both guest libraries and packaged a fresh private bundle.
+  A clean code generation and full dependency rebuild remain separate checks.
+- The six-patch sequence passed on pinned source including upgrades, reruns
+  and rejected conflicts. Ran the spin option and hook tests, adaptive and
+  in-flight readback tests, performance fixtures, host defaults, config,
+  drawable recovery, runtime clock, keyboard, shader storage, host health,
+  stutter and the offline play suite. The rebuilt runtime passed 48 enabled
+  checks including real SDL software streams. Artifact and bundle checks
+  passed. Both live samplers completed with zero reported pitch misses.
+- Compared two fresh dual sessions using Chicago and Chivas on Adidas Z5.
+  The first ran full readback with the earlier spin candidate. The second
+  used fast readback on the rebuilt candidate. Both exited 0 without force.
+  See [interval selection and results](../docs/MATCH-STUTTER.md#december-18-review).
+  Neither a causal speedup nor elimination of audio dropouts is established.
+- Each session ran three 15-second local policy bursts of 222 paired
+  updates each at about 15.1 Hz. One burst per session ran with guest
+  capture suspended. Capture resumed at 333 from 332 and 330 from 329.
+  Slower six-second paired tests observed driver press and release on both
+  pads for 29/29 and 30/30 commands. Stream acknowledgements alone cannot
+  prove reads. Both teams recorded completed passes. Both tests stopped in
+  the first half at 0–0. No human recording or model evaluation took place.
+- Ran the tempo estimator on full-precision samples between the first
+  and last acknowledged update of each continuous burst, breaking at
+  sequence gaps. In 1,317 samples per run the longest stationary spells
+  meeting the near-ball proxy were 0.10/0.00 s and 2.03/8.48 s respectively
+  for home/away. The long hold was a goalkeeper with the ball raised and
+  teammates beyond the short pass radius. It persisted at 15 Hz.
+
+The follow-up review separated POSIX priority values from relative worker
+priorities. Cross-thread macOS requests apply at entry or the next SDK wait
+or sleep. This avoids interrupting guest execution. A compute-only thread
+can defer such a request. Guest priority overrides stay disabled by default.
+The adaptive policy now records a skip under the invalidation lock, caches
+address lists, and limits the table scanned on guest writes to 256 entries.
+The wait hook rejects the unmapped top 3 MiB and distinguishes a new wait
+at a reused address using the guest initialization timestamp. Re-exported
+the SDK patch and rebuilt all affected targets.
+
+The continuous controller now aims at a free teammate and can request a
+keeper pass with release gaps. On replay of the recorded high-ball samples
+from the fast session, it requested distribution on 48/97 home and 78/156
+away decisions at half the publication rate. This tests decisions only.
+The live supervisor also checks for linked spin support and reports failed
+neutral release. Neutral confirmation with an unchanged packet counts as
+an acknowledgement only.
+
+The final rebuilt full candidate (23:06:07 UTC) passed preflight and both
+controllers reached gameplay. The revised loop sent 55 paired updates at
+15.11 Hz before a phase change stopped it early. Neutral release succeeded.
+The child exited 0 at 130.213 s without force. Only 13.67 s met the active
+filter, with one complete cadence report and 11 complete audio windows.
+Four silence blocks occurred outside those windows. This was a guard check,
+not a sustained comparison. Live keeper distribution remains unverified.
+The final focused controller suites passed 31 pad and 36 duel tests.
 
 ## Technology and reproducible inputs
 

@@ -95,6 +95,71 @@ def make_act(press=True, release=True, ok=True):
     }
 
 
+def make_pass_sample(seq=1):
+    sample = make_sample(seq=seq)
+    sample["active"] = [0, 0]
+    set_player(sample, 0, 0, 0.0)
+    set_player(sample, 0, 1, 10.0)
+    for slot in range(2, 5):
+        set_player(sample, 0, slot, 50 + slot, 20)
+    set_player(sample, 1, 0, 2.0)
+    for slot in range(1, 5):
+        set_player(sample, 1, slot, 40 + slot, 20)
+    sample["ball"] = [0.0, 0.0, 0.0]
+    return sample
+
+
+def make_shot_sample(seq=1):
+    sample = make_sample(seq=seq)
+    sample["active"] = [0, 0]
+    set_player(sample, 0, 0, 55.0)
+    set_player(sample, 0, 1, 0.0)
+    sample["ball"] = [55.0, 0.0, 0.0]
+    sample["candidate_team"] = 0
+    sample["candidate_slot"] = 0
+    return sample
+
+
+def make_tackle_sample(seq=1):
+    sample = make_sample(seq=seq)
+    sample["active"] = [0, 0]
+    sample["candidate_team"] = 1
+    sample["candidate_slot"] = 0
+    set_player(sample, 0, 0, 0.0)
+    for slot in range(1, 5):
+        set_player(sample, 0, slot, 50 + slot, 20)
+    set_player(sample, 1, 0, 1.0)
+    for slot in range(1, 5):
+        set_player(sample, 1, slot, 40 + slot, 20)
+    sample["ball"] = [1.5, 0.0, 0.0]
+    return sample
+
+
+def make_keeper_sample(seq=1, team=0, home_attack="left", **overrides):
+    sample = make_sample(seq=seq)
+    attack_x = (1.0 if home_attack == "left" else -1.0) * (
+        1.0 if team == 0 else -1.0)
+    keeper_x = -attack_x * subject.GOAL_X + attack_x * 16.0
+    keeper_slot, target_slot = 3, 1
+    for slot in range(5):
+        set_player(sample, team, slot,
+                   keeper_x - attack_x * (40 + slot), 0.0, 30.0 + slot)
+        set_player(sample, 1 - team, slot,
+                   keeper_x + attack_x * (80 + slot), 0.0, 30.0 + slot)
+    set_player(sample, team, keeper_slot, keeper_x, 0.0, 0.0)
+    set_player(sample, team, target_slot,
+               keeper_x + attack_x * 34.0, 0.0, 0.0)
+    set_player(sample, 1 - team, 0,
+               keeper_x + attack_x * 10.0, 0.0, 0.0)
+    sample["active"][team] = keeper_slot
+    sample["handler"] = keeper_slot
+    sample["candidate_team"] = team
+    sample["candidate_slot"] = keeper_slot
+    sample["ball"] = [keeper_x, 4.0, 0.0]
+    sample.update(overrides)
+    return sample
+
+
 class DuelTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="restreet-duel-test-")
@@ -128,13 +193,17 @@ class DuelTests(unittest.TestCase):
             "flip_z": False, "meta": None, "status_response": None,
             "status_error": None, "pair_response": None, "pair_error": None,
             "pair_hook": None, "pair_advance": 0.16, "policy": None,
+            "continuous": False, "stream_response": None,
+            "stream_error": None, "stream_advance": 0.066,
+            "release_error": None, "release_response": None,
         }
         opts.update(options)
         self.clock.now = 0.0
         self.clock.sleeps = []
         self.write_meta(**(opts["meta"] or {}))
         pitch = FakePitch(opts["samples"])
-        records = {"sends": [], "pairs": [], "events": []}
+        records = {"sends": [], "pairs": [], "streams": [], "releases": [],
+                   "events": []}
 
         def do_send(socket_path, payload, timeout=3.0):
             records["sends"].append(
@@ -164,6 +233,41 @@ class DuelTests(unittest.TestCase):
                 if isinstance(response, list):
                     return dict(response[min(index, len(response) - 1)])
                 return dict(response)
+            if command == "stream_pair":
+                index = len(records["streams"])
+                records["streams"].append(json.loads(json.dumps(payload)))
+                self.clock.now += opts["stream_advance"]
+                if opts["stream_error"] is not None:
+                    raise opts["stream_error"]
+                response = opts["stream_response"]
+                if response is None:
+                    ttl = payload.get("ttl_ms", 350)
+                    return {
+                        "ok": True,
+                        "first": {"ack_packet": 1, "packet": 2,
+                                  "ttl_ms": ttl},
+                        "second": {"ack_packet": 3, "packet": 4,
+                                   "ttl_ms": ttl},
+                    }
+                if callable(response):
+                    return response(index, payload)
+                if isinstance(response, list):
+                    return dict(response[min(index, len(response) - 1)])
+                return dict(response)
+            if command == "release_all":
+                records["releases"].append(json.loads(json.dumps(payload)))
+                if opts["release_error"] is not None:
+                    raise opts["release_error"]
+                response = opts["release_response"]
+                if response is None:
+                    return {
+                        "ok": True,
+                        "first": {"ok": True, "driver_read": True},
+                        "second": {"ok": True, "driver_read": True},
+                    }
+                if callable(response):
+                    return response()
+                return dict(response)
             raise AssertionError("unexpected control command")
 
         argv = ["--session", SESSION_ID, "--home-attack", opts["home_attack"],
@@ -172,6 +276,8 @@ class DuelTests(unittest.TestCase):
             argv.append("--confirmed-play")
         if opts["flip_z"]:
             argv.append("--flip-z")
+        if opts["continuous"]:
+            argv.append("--continuous")
         args = subject.build_parser().parse_args(argv)
         with patch.object(subject.P, "read", side_effect=pitch.read), \
                 patch.object(S, "send_control_request", side_effect=do_send):
@@ -538,6 +644,527 @@ class DuelTests(unittest.TestCase):
         sample["ball"] = [40.0, 0.0, 0.0]
         self.assertEqual(
             subject.choose_action(0, sample, "left", False, 0)["buttons"], "")
+
+
+    def test_cli_continuous_flag_defaults_off_and_is_opt_in(self):
+        parser = subject.build_parser()
+        default = parser.parse_args(
+            ["--session", "s", "--home-attack", "left", "--confirmed-play"])
+        self.assertFalse(default.continuous)
+        enabled = parser.parse_args(
+            ["--session", "s", "--home-attack", "left", "--confirmed-play",
+             "--continuous"])
+        self.assertTrue(enabled.continuous)
+        self.assertEqual(enabled.seconds, 5.0)
+
+    def test_continuous_streams_leases_and_releases_all_at_end(self):
+        def policy(team, sample, home_attack, flip_z, step):
+            return {"lx": 0.25, "ly": -0.5, "buttons": "A", "rt": 0.6}
+
+        summary, records, _pitch = self._run(
+            continuous=True, policy=policy,
+            samples=[make_sample(i) for i in range(1, 20)])
+        self.assertTrue(summary["ok"], summary)
+        self.assertEqual(summary["reason"], "time_budget")
+        self.assertGreater(summary["commands"], 4)
+        self.assertAlmostEqual(summary["cadence_hz"], 15.1515, places=2)
+        self.assertEqual(records["pairs"], [])
+        self.assertEqual(
+            records["events"],
+            ["status"]
+            + ["stream_pair"] * summary["commands"]
+            + ["release_all"],
+        )
+        self.assertEqual(records["releases"], [{"cmd": "release_all"}])
+        self.assertEqual(summary["release_all"], {"ok": True, "error": None})
+        self.assertEqual(len(records["streams"]), summary["commands"])
+        for payload in records["streams"]:
+            self.assertEqual(payload["cmd"], "stream_pair")
+            self.assertEqual(payload["ttl_ms"], 350)
+            self.assertEqual(
+                set(payload), {"cmd", "first", "second", "ttl_ms"})
+            for side in ("first", "second"):
+                action = payload[side]
+                self.assertEqual(
+                    set(action),
+                    {"lx", "ly", "buttons", "rt", "hold_ms"})
+                self.assertEqual(action["hold_ms"], 350)
+                self.assertEqual(action["buttons"], "A")
+                self.assertEqual(action["rt"], 0.6)
+        for _socket, payload, timeout in records["sends"]:
+            if payload.get("cmd") == "stream_pair":
+                self.assertGreater(timeout, 0)
+                self.assertLessEqual(timeout, subject.PAIR_TIMEOUT_SECONDS)
+
+    def test_continuous_always_releases_all_on_stop_conditions(self):
+        cases = (
+            ("phase_changed", [make_sample(1), make_sample(2, phase=10)], 1),
+            ("paused", [make_sample(1), make_sample(2, paused=1)], 1),
+            ("score_changed",
+             [make_sample(1), make_sample(2, score=[1, 0])], 1),
+            ("stale", [{"ok": False, "error": "stale_sample"}], 0),
+            ("stale", [RuntimeError("read failed")], 0),
+        )
+        for reason, samples, commands in cases:
+            with self.subTest(reason=reason, samples=samples):
+                summary, records, _pitch = self._run(
+                    continuous=True, samples=samples,
+                    policy=lambda *a: {"lx": 0.0, "ly": 0.0})
+                self.assertFalse(summary["ok"])
+                self.assertEqual(summary["reason"], reason)
+                self.assertEqual(summary["commands"], commands)
+                self.assertEqual(len(records["streams"]), commands)
+                self.assertEqual(records["releases"], [{"cmd": "release_all"}])
+                self.assertEqual(records["events"][-1], "release_all")
+                self.assertEqual(records["events"].count("release_all"), 1)
+
+    def test_continuous_stream_errors_still_release_all(self):
+        summary, records, _pitch = self._run(
+            continuous=True, stream_error=S.SessionError("peer error"))
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["reason"], "input_error")
+        self.assertEqual(len(records["streams"]), 1)
+        self.assertEqual(records["releases"], [{"cmd": "release_all"}])
+        self.assertEqual(records["events"], ["status", "stream_pair",
+                                             "release_all"])
+
+        summary, records, _pitch = self._run(
+            continuous=True,
+            stream_response={
+                "ok": True,
+                "first": {"ack_packet": 1},
+                "second": {"ack_packet": 2},
+            })
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["reason"], "input_error")
+        self.assertEqual(len(records["streams"]), 1)
+        self.assertEqual(records["releases"], [{"cmd": "release_all"}])
+
+    def test_stream_response_evidence_validation(self):
+        good = {
+            "ok": True,
+            "first": {"ack_packet": 1, "packet": 2, "ttl_ms": 350},
+            "second": {"ack_packet": 3, "packet": 4, "ttl_ms": 350},
+        }
+        self.assertTrue(subject._check_stream_response(good, 350))
+        cases = (
+            None,
+            {"ok": False, "first": good["first"], "second": good["second"]},
+            {"ok": True, "error": "partial", **{k: good[k] for k in ("first", "second")}},
+            {"ok": True, "first": None, "second": good["second"]},
+            {"ok": True, "first": {"packet": 2, "ttl_ms": 350},
+             "second": good["second"]},
+            {"ok": True, "first": {"ack_packet": 1, "ttl_ms": 350},
+             "second": good["second"]},
+            {"ok": True, "first": {"ack_packet": None, "packet": 2, "ttl_ms": 350},
+             "second": good["second"]},
+            {"ok": True, "first": {"ack_packet": 1, "packet": None, "ttl_ms": 350},
+             "second": good["second"]},
+            {"ok": True, "first": {"ack_packet": True, "packet": 2, "ttl_ms": 350},
+             "second": good["second"]},
+            {"ok": True, "first": {"ack_packet": 1, "packet": -1, "ttl_ms": 350},
+             "second": good["second"]},
+            {"ok": True, "first": {"ack_packet": 1, "packet": 2.0, "ttl_ms": 350},
+             "second": good["second"]},
+            {"ok": True, "first": {"ack_packet": 1, "packet": 2},
+             "second": good["second"]},
+            {"ok": True, "first": {"ack_packet": 1, "packet": 2, "ttl_ms": 349},
+             "second": good["second"]},
+            {"ok": True, "first": {"ack_packet": 1, "packet": 2, "ttl_ms": True},
+             "second": good["second"]},
+        )
+        for response in cases:
+            with self.subTest(response=response):
+                self.assertFalse(subject._check_stream_response(response, 350))
+
+    def test_continuous_release_all_failures_surface_and_fail(self):
+        cases = (
+            ("exception", {"release_error": S.SessionError("peer error")}),
+            ("failed",
+             {"release_response": {"ok": False, "error": "release failed"}}),
+            ("invalid", {"release_response": {}}),
+            ("missing", {"release_response": lambda: None}),
+        )
+        for label, options in cases:
+            with self.subTest(label=label):
+                summary, records, _pitch = self._run(
+                    continuous=True,
+                    samples=[make_sample(i) for i in range(1, 20)],
+                    policy=lambda *a: {"lx": 0.0, "ly": 0.0},
+                    **options)
+                self.assertFalse(summary["ok"])
+                self.assertEqual(summary["reason"], "release_failed")
+                self.assertFalse(summary["release_all"]["ok"])
+                self.assertTrue(summary["release_all"]["error"])
+                self.assertEqual(records["releases"], [{"cmd": "release_all"}])
+
+    def test_continuous_release_all_failure_preserves_prior_reason(self):
+        cases = (
+            ("input_error",
+             {"stream_error": S.SessionError("peer error")},
+             {"release_error": S.SessionError("release peer error")}),
+            ("paused",
+             {"samples": [make_sample(1), make_sample(2, paused=1)],
+              "policy": lambda *a: {"lx": 0.0, "ly": 0.0}},
+             {"release_response": {"ok": False, "error": "release failed"}}),
+        )
+        for reason, options, release_options in cases:
+            with self.subTest(reason=reason):
+                summary, records, _pitch = self._run(
+                    continuous=True, **options, **release_options)
+                self.assertFalse(summary["ok"])
+                self.assertEqual(summary["reason"], reason)
+                self.assertFalse(summary["release_all"]["ok"])
+                self.assertTrue(summary["release_all"]["error"])
+                self.assertEqual(records["releases"], [{"cmd": "release_all"}])
+
+    def test_continuous_default_policy_emits_all_actions_end_to_end(self):
+        samples = [
+            make_sample(seq=1),
+            make_pass_sample(seq=2),
+            make_shot_sample(seq=3),
+            make_tackle_sample(seq=4),
+        ]
+        summary, records, _pitch = self._run(
+            continuous=True, samples=samples)
+        self.assertEqual(summary["reason"], "stale")
+        self.assertEqual(summary["commands"], 4)
+        self.assertEqual(records["releases"], [{"cmd": "release_all"}])
+        self.assertEqual(
+            records["events"],
+            ["status"] + ["stream_pair"] * 4 + ["release_all"])
+        buttons = [payload["first"]["buttons"]
+                   for payload in records["streams"]]
+        self.assertEqual(buttons, ["", "A", "B", "X"])
+        triggers = [payload["first"]["rt"]
+                    for payload in records["streams"]]
+        self.assertEqual(triggers, [0.85, 0.85, 0.85, 0.0])
+        for payload in records["streams"]:
+            self.assertEqual(payload["ttl_ms"], 350)
+            self.assertNotIn("Start", json.dumps(payload))
+            self.assertNotIn("Guide", json.dumps(payload))
+            self.assertNotIn("release", payload["first"]["buttons"].lower())
+            self.assertNotIn("pair", payload)
+
+    def test_continuous_policy_sprint_pass_shot_tackle_conditions(self):
+        sprint = subject.choose_continuous_action(
+            0, make_sample(), "left", False, 0)
+        self.assertEqual(sprint["buttons"], "")
+        self.assertEqual(sprint["rt"], subject.SPRINT_RT)
+        self.assertLessEqual(sprint["rt"], 0.85)
+        self.assertLess(sprint["lx"], 0.0)
+
+        chase = make_sample()
+        chase["ball"] = [10.0, 0.0, 0.0]
+        chase_action = subject.choose_continuous_action(
+            0, chase, "left", False, 0)
+        self.assertEqual(chase_action["buttons"], "")
+        self.assertEqual(chase_action["rt"], subject.SPRINT_RT)
+        self.assertLess(chase_action["lx"], 0.0)
+
+        pass_action = subject.choose_continuous_action(
+            0, make_pass_sample(), "left", False, 0)
+        self.assertEqual(pass_action["buttons"], "A")
+        self.assertEqual(pass_action["rt"], subject.SPRINT_RT)
+
+        shot_action = subject.choose_continuous_action(
+            0, make_shot_sample(), "left", False, 0)
+        self.assertEqual(shot_action["buttons"], "B")
+        self.assertEqual(shot_action["rt"], subject.SPRINT_RT)
+
+        tackle_action = subject.choose_continuous_action(
+            0, make_tackle_sample(), "left", False, 0)
+        self.assertEqual(tackle_action["buttons"], "X")
+        self.assertEqual(tackle_action["rt"], 0.0)
+
+    def test_keeper_distribution_pulses_a_beyond_old_range(self):
+        sample = make_keeper_sample()
+        before = json.loads(json.dumps(sample))
+        first = subject.choose_continuous_action(
+            0, sample, "left", False, 0)
+        gap = subject.choose_continuous_action(
+            0, sample, "left", False, 1)
+        retry = subject.choose_continuous_action(
+            0, sample, "left", False, 2)
+        self.assertEqual(sample, before)
+        self.assertEqual(set(first), {"lx", "ly", "buttons", "rt"})
+        self.assertEqual(first["buttons"], "A")
+        self.assertEqual(gap["buttons"], "")
+        self.assertEqual(retry["buttons"], "A")
+        for action in (first, gap, retry):
+            self.assertEqual(action["rt"], 0.0)
+            self.assertAlmostEqual(action["lx"], -1.0)
+            self.assertAlmostEqual(action["ly"], 0.0)
+        self.assertGreater(34.0, subject.PASS_RANGE)
+        self.assertLessEqual(34.0, subject.KEEPER_PASS_RANGE)
+
+    def test_keeper_distribution_chooses_nearest_open_forward(self):
+        sample = make_keeper_sample()
+        set_player(sample, 0, 4, -50.0, 0.0, 0.0)
+        set_player(sample, 0, 2, -20.0, 0.0, 0.0)
+        set_player(sample, 1, 1, -20.0, 0.0, 2.0)
+        set_player(sample, 0, 1, -10.0, 0.0, 12.0)
+        set_player(sample, 0, 0, 10.0, 0.0, -12.0)
+        action = subject.choose_continuous_action(
+            0, sample, "left", False, 0)
+        self.assertEqual(action["buttons"], "A")
+        self.assertEqual(action["rt"], 0.0)
+        norm = math.hypot(34.0, 12.0)
+        self.assertAlmostEqual(action["lx"], -34.0 / norm, places=4)
+        self.assertAlmostEqual(action["ly"], 12.0 / norm, places=4)
+        flipped = subject.choose_continuous_action(
+            0, sample, "left", True, 0)
+        self.assertAlmostEqual(flipped["lx"], -34.0 / norm, places=4)
+        self.assertAlmostEqual(flipped["ly"], -12.0 / norm, places=4)
+
+    def test_keeper_distribution_handles_both_teams_and_directions(self):
+        cases = (
+            (0, "left", -1.0),
+            (0, "right", 1.0),
+            (1, "left", 1.0),
+            (1, "right", -1.0),
+        )
+        for team, home_attack, expected_lx in cases:
+            with self.subTest(team=team, home_attack=home_attack):
+                sample = make_keeper_sample(
+                    team=team, home_attack=home_attack)
+                action = subject.choose_continuous_action(
+                    team, sample, home_attack, False, 0)
+                self.assertEqual(action["buttons"], "A")
+                self.assertEqual(action["rt"], 0.0)
+                self.assertAlmostEqual(action["lx"], expected_lx)
+                self.assertAlmostEqual(action["ly"], 0.0)
+
+    def test_keeper_distribution_guards_ambiguous_loose_and_no_target(self):
+        not_own_end = make_keeper_sample()
+        set_player(not_own_end, 0, 3, 0.0, 0.0, 0.0)
+        set_player(not_own_end, 0, 1, 34.0, 0.0, 0.0)
+        set_player(not_own_end, 1, 0, 10.0, 0.0, 0.0)
+        not_own_end["ball"] = [0.0, 4.0, 0.0]
+
+        behind = make_keeper_sample()
+        set_player(behind, 0, 1, -78.0, 0.0, 0.0)
+
+        covered = make_keeper_sample()
+        set_player(covered, 1, 0, -10.0, 0.0, 2.0)
+
+        beyond_range = make_keeper_sample()
+        set_player(beyond_range, 0, 1, 37.0, 0.0, 0.0)
+
+        loose = make_keeper_sample()
+        loose["ball"][0] += 6.0
+
+        cases = []
+        for label, update in (
+            ("handler", {"handler": 0}),
+            ("no_candidate", {"candidate_team": -1, "candidate_slot": -1}),
+            ("candidate_team", {"candidate_team": 1}),
+            ("candidate_slot", {"candidate_slot": 0}),
+        ):
+            sample = make_keeper_sample()
+            sample.update(update)
+            cases.append((label, sample))
+        cases.extend((
+            ("not_own_end", not_own_end),
+            ("ground_ball", make_keeper_sample(ball=[-44.0, 0.0, 0.0])),
+            ("high_ball", make_keeper_sample(ball=[-44.0, 10.0, 0.0])),
+            ("loose_xz", loose),
+            ("no_forward_target", behind),
+            ("covered_target", covered),
+            ("target_beyond_range", beyond_range),
+        ))
+        for label, sample in cases:
+            with self.subTest(label=label):
+                action = subject.choose_continuous_action(
+                    0, sample, "left", False, 0)
+                self.assertEqual(action["buttons"], "")
+
+    def test_pressured_pass_aims_at_chosen_open_teammate(self):
+        sample = make_sample()
+        sample["active"] = [0, 0]
+        for slot in range(5):
+            set_player(sample, 0, slot, -50.0 - slot, 0.0, 20.0)
+            set_player(sample, 1, slot, 40.0 + slot, 0.0, 25.0)
+        set_player(sample, 0, 0, 0.0, 0.0, 0.0)
+        set_player(sample, 0, 1, 10.0, 0.0, 10.0)
+        set_player(sample, 1, 0, 2.0, 0.0, 0.0)
+        sample["ball"] = [0.0, 0.0, 0.0]
+        action = subject.choose_continuous_action(
+            0, sample, "left", False, 0)
+        self.assertEqual(action["buttons"], "A")
+        self.assertEqual(action["rt"], subject.SPRINT_RT)
+        norm = math.hypot(10.0, 10.0)
+        self.assertAlmostEqual(action["lx"], -10.0 / norm, places=4)
+        self.assertAlmostEqual(action["ly"], 10.0 / norm, places=4)
+        flipped = subject.choose_continuous_action(
+            0, sample, "left", True, 0)
+        self.assertAlmostEqual(flipped["lx"], -10.0 / norm, places=4)
+        self.assertAlmostEqual(flipped["ly"], -10.0 / norm, places=4)
+
+        no_target = make_sample()
+        no_target["active"] = [0, 0]
+        for slot in range(5):
+            set_player(no_target, 0, slot, -10.0 - slot, 0.0, 0.0)
+            set_player(no_target, 1, slot, 40.0 + slot, 0.0, 0.0)
+        set_player(no_target, 0, 0, 0.0, 0.0, 0.0)
+        set_player(no_target, 1, 0, 2.0, 0.0, 0.0)
+        no_target["ball"] = [0.0, 0.0, 0.0]
+        fallback = subject.choose_continuous_action(
+            0, no_target, "left", False, 0)
+        self.assertEqual(fallback["buttons"], "")
+        self.assertEqual(fallback["rt"], subject.SPRINT_RT)
+        self.assertAlmostEqual(fallback["lx"], -1.0)
+        self.assertAlmostEqual(fallback["ly"], 0.0)
+
+    def test_keeper_distribution_preserves_plain_mode_and_buttons(self):
+        sample = make_keeper_sample()
+        action = subject.choose_action(0, sample, "left", False, 0)
+        self.assertEqual(set(action), {"lx", "ly", "buttons"})
+        self.assertEqual(action["buttons"], "")
+        self.assertEqual(subject.ALLOWED_BUTTONS, ("", "B"))
+        self.assertEqual(subject.ALLOWED_STREAM_BUTTONS, ("", "A", "B", "X"))
+
+    def test_continuous_keeper_distribution_streams_off_gaps(self):
+        samples = [make_keeper_sample(seq=i) for i in range(1, 30)]
+        summary, records, _pitch = self._run(
+            continuous=True, samples=samples)
+        self.assertTrue(summary["ok"], summary)
+        self.assertEqual(summary["reason"], "time_budget")
+        self.assertGreaterEqual(summary["commands"], 4)
+        self.assertEqual(len(records["streams"]), summary["commands"])
+        for step, payload in enumerate(records["streams"]):
+            action = payload["first"]
+            self.assertEqual(action["buttons"],
+                             "A" if step % subject.KEEPER_PULSE_PERIOD == 0
+                             else "")
+            self.assertEqual(action["rt"], 0.0)
+            self.assertAlmostEqual(action["lx"], -1.0)
+            self.assertAlmostEqual(action["ly"], 0.0)
+            self.assertEqual(action["hold_ms"], subject.STREAM_TTL_MS)
+        self.assertEqual(records["releases"], [{"cmd": "release_all"}])
+
+    def test_real_supervisor_continuous_transport_releases_both_slots(self):
+        pad_test = runpy.run_path(str(SCRIPTS / "test-restreet-pad.py"))
+        bridge_cls = pad_test["SyntheticBridge"]
+        cmd_set_state = pad_test["CMD_SET_STATE"]
+        with tempfile.TemporaryDirectory(dir="/tmp") as temp, contextlib.ExitStack() as stack:
+            ctl = Path(temp) / "ctl.sock"
+            bridge = bridge_cls(Path(temp) / "pad.sock", slot1_status=0)
+            bridge.start()
+            stack.callback(bridge.stop)
+            pad = stack.enter_context(S.create_pad(bridge.path, dual=True))
+            game = SimpleNamespace(poll=lambda: None)
+            supervisor = S.SessionSupervisor(SESSION_ID, self.directory, "normal", 60,
+                                             game, pad=pad, dual=True)
+            endpoint = S.ControlEndpoint(ctl, supervisor.handle_control)
+            endpoint.start()
+            stack.callback(endpoint.close)
+            self.write_meta(control_socket=str(ctl))
+            stream = FakePitch([make_sample(i) for i in range(1, 20)])
+            args = subject.build_parser().parse_args([
+                "--session", SESSION_ID, "--seconds", "1",
+                "--home-attack", "left", "--confirmed-play", "--continuous"])
+            with patch.object(subject.P, "read", side_effect=stream.read):
+                summary = subject.run_duel(args)
+            self.assertTrue(summary["ok"], summary)
+            self.assertGreater(summary["commands"], 0)
+            self.assertEqual(bridge.connection_count, 1)
+            for slot in (0, 1):
+                self.assertEqual(bridge.effective_state(slot)[0], (0,) * 7)
+            states = [
+                request for request in bridge.snapshot_requests()
+                if request["command"] == cmd_set_state
+            ]
+            streamed = 2 * summary["commands"]
+            self.assertEqual(len(states), streamed + 2)
+            self.assertTrue(
+                all(state["hold_ms"] == 350 for state in states[:streamed]))
+            self.assertEqual(
+                [state["player"] for state in states[streamed:]],
+                [0, 1])
+            self.assertEqual(
+                [state["hold_ms"] for state in states[streamed:]], [0, 0])
+            self.assertTrue(
+                all(state["buttons"] == 0 for state in states[streamed:]))
+            self.assertEqual(
+                supervisor.status()["actions"], summary["commands"] + 1)
+
+    def test_supervisor_stream_pair_and_release_control_validation(self):
+        class RecordingPad:
+            def __init__(self, dual):
+                self.dual = dual
+                self.calls = []
+                self.released = 0
+
+            def stream_pair(self, first, second, ttl_ms=350):
+                self.calls.append((first, second, ttl_ms))
+                return {
+                    "ok": True,
+                    "first": {"ack_packet": 1, "packet": 2, "ttl_ms": ttl_ms},
+                    "second": {"ack_packet": 3, "packet": 4, "ttl_ms": ttl_ms},
+                    "error": None,
+                }
+
+            def release_all(self):
+                self.released += 1
+                return {"ok": True, "first": {}, "second": {}, "error": None}
+
+        game = SimpleNamespace(poll=lambda: None)
+        pad = RecordingPad(dual=True)
+        supervisor = S.SessionSupervisor(
+            "stream-ctl", self.directory, "normal", 30, game, pad=pad,
+            deadline_mono=S.monotonic() + 30,
+            deadline_unix=S.wall_time() + 30, dual=True)
+        response = supervisor.handle_control({
+            "cmd": "stream_pair",
+            "first": {"buttons": "A", "lx": 1.0},
+            "second": {"buttons": "X", "rt": 0.5},
+            "ttl_ms": 350,
+        })
+        self.assertTrue(response["ok"])
+        self.assertEqual(len(pad.calls), 1)
+        first, second, ttl = pad.calls[0]
+        self.assertEqual(ttl, 350)
+        self.assertEqual(first["buttons"], "A")
+        self.assertEqual(first["hold_ms"], 220)
+        self.assertEqual(second["buttons"], "X")
+        self.assertEqual(second["rt"], 0.5)
+        for bad in (
+            {"cmd": "stream_pair", "first": {"buttons": "A"},
+             "second": {"buttons": "B"}, "ttl_ms": 99},
+            {"cmd": "stream_pair", "first": {"buttons": "A"},
+             "second": {"buttons": "B"}, "ttl_ms": 1501},
+            {"cmd": "stream_pair", "first": {"buttons": "A"},
+             "second": {"buttons": "B"}, "ttl_ms": True},
+            {"cmd": "stream_pair", "first": {"buttons": "A"},
+             "second": {"buttons": "B"}, "extra": 1},
+            {"cmd": "stream_pair", "first": {"buttons": "A", "hold_ms": 39},
+             "second": {"buttons": "B", "hold_ms": 181}},
+            {"cmd": "stream_pair", "first": {"buttons": "A", "player": 0},
+             "second": {"buttons": "B"}},
+        ):
+            with self.assertRaises(S.SessionError):
+                supervisor.handle_control(bad)
+        self.assertEqual(len(pad.calls), 1)
+        self.assertTrue(supervisor.handle_control(
+            {"cmd": "release_all"})["ok"])
+        self.assertEqual(pad.released, 1)
+        with self.assertRaises(S.SessionError):
+            supervisor.handle_control({"cmd": "release_all", "extra": 1})
+        self.assertEqual(pad.released, 1)
+
+        single_pad = RecordingPad(dual=False)
+        single = S.SessionSupervisor(
+            "stream-single", self.directory, "normal", 30, game,
+            pad=single_pad, deadline_mono=S.monotonic() + 30,
+            deadline_unix=S.wall_time() + 30)
+        refused = single.handle_control({
+            "cmd": "stream_pair",
+            "first": {"buttons": "A"}, "second": {"buttons": "B"},
+        })
+        self.assertFalse(refused["ok"])
+        self.assertIn("dual", refused["error"])
+        self.assertEqual(single_pad.calls, [])
 
 
 if __name__ == "__main__":

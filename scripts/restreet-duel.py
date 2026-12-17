@@ -22,6 +22,9 @@ from restreet_env import session as S
 HOLD_MS = 160
 LOOP_PERIOD = 0.2
 ACTION_RESERVE = HOLD_MS / 1000.0 + 0.03
+STREAM_TTL_MS = 350
+CONTINUOUS_LOOP_PERIOD = 0.066
+CONTINUOUS_ACTION_RESERVE = STREAM_TTL_MS / 1000.0 + 0.03
 STATUS_TIMEOUT_SECONDS = 3.0
 PAIR_TIMEOUT_SECONDS = 10.0
 ONLY_PHASE = 12
@@ -32,7 +35,20 @@ SHOT_RANGE = 30.0
 SHOT_PERIOD = 5
 GOAL_X = 60.0
 GOAL_Z = 0.0
+SPRINT_RT = 0.85
+TACKLE_RANGE = 3.0
+PASS_RANGE = 30.0
+PASS_AHEAD_MIN = 1.0
+DEFENDER_PRESSURE = 4.0
+OPEN_RADIUS = 3.0
+KEEPER_OWN_GOAL_DEPTH = 20.0
+KEEPER_BALL_MIN_HEIGHT = 1.5
+KEEPER_BALL_MAX_HEIGHT = 6.0
+KEEPER_CLOSE_XZ = 3.0
+KEEPER_PASS_RANGE = 80.0
+KEEPER_PULSE_PERIOD = 2
 ALLOWED_BUTTONS = ("", "B")
+ALLOWED_STREAM_BUTTONS = ("", "A", "B", "X")
 REQUIRED_KEYS = (
     "ok", "seq", "monotonic_ns", "age_ms", "rejected", "tick", "play_ticks",
     "phase", "paused", "clock", "tick_fraction", "score", "attempted",
@@ -138,6 +154,114 @@ def choose_action(team, sample, home_attack, flip_z, step):
     return {"lx": lx, "ly": ly, "buttons": buttons}
 
 
+def _open_forward_target(active_slot, origin, players, opponents,
+                         attack_x, max_range):
+    px, _py, _pz = origin
+    target, target_distance = None, None
+    for slot, pos in players.items():
+        if slot == active_slot:
+            continue
+        if attack_x * (pos[0] - px) <= PASS_AHEAD_MIN:
+            continue
+        distance = math.dist(origin, pos)
+        if distance > max_range:
+            continue
+        if min(math.dist(pos, opp) for opp in opponents) < OPEN_RADIUS:
+            continue
+        if target is None or distance < target_distance:
+            target, target_distance = pos, distance
+    return target
+
+
+def _keeper_distribution_target(team, active_slot, origin, ball, sample,
+                                players, opponents, attack_x):
+    px, _py, pz = origin
+    bx, by, bz = ball
+    own_goal_x = -attack_x * GOAL_X
+    if abs(px - own_goal_x) > KEEPER_OWN_GOAL_DEPTH:
+        return None
+    if not KEEPER_BALL_MIN_HEIGHT <= by <= KEEPER_BALL_MAX_HEIGHT:
+        return None
+    if math.hypot(px - bx, pz - bz) > KEEPER_CLOSE_XZ:
+        return None
+    if not (
+        sample["handler"] == active_slot
+        and sample["candidate_team"] == team
+        and sample["candidate_slot"] == active_slot
+    ):
+        return None
+    return _open_forward_target(
+        active_slot, origin, players, opponents, attack_x, KEEPER_PASS_RANGE)
+
+
+def choose_continuous_action(team, sample, home_attack, flip_z, step):
+    """Continuous-mode policy with sprint, pass, shot and tackle."""
+    players = {}
+    for slot, row_team, x, y, z in sample["players"]:
+        if row_team == team:
+            players[slot] = (float(x), float(y), float(z))
+    opponents = [
+        (float(x), float(y), float(z))
+        for _slot, row_team, x, y, z in sample["players"]
+        if row_team != team
+    ]
+    active_slot = sample["active"][team]
+    px, py, pz = players[active_slot]
+    bx, by, bz = (float(v) for v in sample["ball"])
+
+    def ball_distance(position):
+        return math.dist(position, (bx, by, bz))
+
+    active_distance = ball_distance((px, py, pz))
+    nearest_slot = min(players, key=lambda slot: ball_distance(players[slot]))
+    attack_x = (1.0 if home_attack == "left" else -1.0) * (
+        1.0 if team == 0 else -1.0)
+    goal_x, goal_z = attack_x * GOAL_X, GOAL_Z
+    goal_distance = math.hypot(goal_x - px, goal_z - pz)
+    opponent_ball_distance = min(ball_distance(pos) for pos in opponents)
+    team_ball_distance = min(ball_distance(pos) for pos in players.values())
+    defending_close = (
+        active_distance <= TACKLE_RANGE
+        and (
+            sample["candidate_team"] == 1 - team
+            or opponent_ball_distance < team_ball_distance
+        )
+    )
+    carrying = nearest_slot == active_slot and active_distance <= NEAR_BALL
+    if defending_close:
+        lx, ly = _stick_to(px, pz, bx, bz, flip_z)
+        return {"lx": lx, "ly": ly, "buttons": "X", "rt": 0.0}
+    if carrying:
+        origin = (px, py, pz)
+        open_target = _open_forward_target(
+            active_slot, origin, players, opponents, attack_x, PASS_RANGE)
+        keeper_target = _keeper_distribution_target(
+            team, active_slot, origin, (bx, by, bz), sample,
+            players, opponents, attack_x)
+        lx, ly = _stick_to(px, pz, goal_x, goal_z, flip_z)
+        if keeper_target is not None:
+            tx, _ty, tz = keeper_target
+            lx, ly = _stick_to(px, pz, tx, tz, flip_z)
+            buttons = "A" if step % KEEPER_PULSE_PERIOD == 0 else ""
+            return {"lx": lx, "ly": ly, "buttons": buttons, "rt": 0.0}
+        defender_distance = min(math.dist(origin, pos) for pos in opponents)
+        shot_ready = (
+            active_distance <= NEAR_BALL
+            and goal_distance <= SHOT_RANGE
+            and sample["candidate_team"] == team
+            and sample["candidate_slot"] == active_slot
+        )
+        if defender_distance <= DEFENDER_PRESSURE and open_target is not None:
+            tx, _ty, tz = open_target
+            lx, ly = _stick_to(px, pz, tx, tz, flip_z)
+            return {"lx": lx, "ly": ly, "buttons": "A", "rt": SPRINT_RT}
+        if shot_ready:
+            return {"lx": lx, "ly": ly, "buttons": "B", "rt": SPRINT_RT}
+        return {"lx": lx, "ly": ly, "buttons": "", "rt": SPRINT_RT}
+    lx, ly = _stick_to(px, pz, bx, bz, flip_z)
+    return {"lx": lx, "ly": ly, "buttons": "", "rt": SPRINT_RT}
+
+
 def _check_sample(raw, state):
     if not isinstance(raw, dict) or raw.get("ok") is not True:
         return "stale", None
@@ -241,6 +365,25 @@ def _make_action(action):
             "hold_ms": HOLD_MS}
 
 
+def _make_stream_action(action, ttl_ms):
+    if not isinstance(action, dict):
+        raise ValueError("invalid policy action")
+    if set(action) - {"lx", "ly", "buttons", "rt"}:
+        raise ValueError("invalid policy action")
+    lx, ly = action.get("lx"), action.get("ly")
+    buttons = action.get("buttons", "")
+    rt = action.get("rt", 0.0)
+    if not (_is_num(lx) and _is_num(ly)
+            and -1.0 <= float(lx) <= 1.0 and -1.0 <= float(ly) <= 1.0):
+        raise ValueError("invalid policy stick")
+    if buttons not in ALLOWED_STREAM_BUTTONS:
+        raise ValueError("forbidden policy button")
+    if not _is_num(rt) or not 0.0 <= float(rt) <= 1.0:
+        raise ValueError("invalid policy trigger")
+    return {"lx": float(lx), "ly": float(ly), "buttons": buttons,
+            "rt": float(rt), "hold_ms": ttl_ms}
+
+
 def _check_pair_response(response):
     if not isinstance(response, dict) or response.get("ok") is not True:
         return False
@@ -257,6 +400,44 @@ def _check_pair_response(response):
     return True
 
 
+def _check_stream_response(response, ttl_ms):
+    if not isinstance(response, dict) or response.get("ok") is not True:
+        return False
+    if response.get("error") is not None:
+        return False
+    for key in ("first", "second"):
+        result = response.get(key)
+        if not isinstance(result, dict):
+            return False
+        for field in ("ack_packet", "packet"):
+            value = result.get(field)
+            if not _is_int(value) or value < 0:
+                return False
+        if "ttl_ms" not in result:
+            return False
+        if not _is_int(result["ttl_ms"]) or result["ttl_ms"] != ttl_ms:
+            return False
+    return True
+
+
+def _release_all(socket_path):
+    try:
+        response = S.send_control_request(
+            socket_path, {"cmd": "release_all"},
+            timeout=STATUS_TIMEOUT_SECONDS)
+    except Exception as exc:
+        detail = str(exc) or type(exc).__name__
+        return {"ok": False, "error": f"release_all request failed: {detail}"}
+    if not isinstance(response, dict):
+        return {"ok": False, "error": "invalid release_all response"}
+    if response.get("ok") is not True:
+        error = response.get("error")
+        if not isinstance(error, str) or not error:
+            error = "release_all failed"
+        return {"ok": False, "error": error}
+    return {"ok": True, "error": None}
+
+
 def _finish(summary, ok, reason, command_times):
     if len(command_times) >= 2:
         span = command_times[-1] - command_times[0]
@@ -270,7 +451,14 @@ def _finish(summary, ok, reason, command_times):
 
 
 def run_duel(args, policy_fn=None):
-    policy_fn = choose_action if policy_fn is None else policy_fn
+    continuous = bool(getattr(args, "continuous", False))
+    ttl_ms = STREAM_TTL_MS if continuous else HOLD_MS
+    loop_period = CONTINUOUS_LOOP_PERIOD if continuous else LOOP_PERIOD
+    action_reserve = (
+        CONTINUOUS_ACTION_RESERVE if continuous else ACTION_RESERVE
+    )
+    if policy_fn is None:
+        policy_fn = choose_continuous_action if continuous else choose_action
     command_times = []
     summary = {
         "ok": False, "session": getattr(args, "session", None),
@@ -300,7 +488,7 @@ def run_duel(args, policy_fn=None):
     if meta.get("telemetry") is not True:
         return _finish(summary, False, "telemetry_required", command_times)
     try:
-        remaining = S.require_live_metadata(meta, hold_ms=HOLD_MS)
+        remaining = S.require_live_metadata(meta, hold_ms=ttl_ms)
     except S.SessionError as exc:
         if "deadline" in str(exc):
             return _finish(summary, True, "time_budget", command_times)
@@ -313,123 +501,171 @@ def run_duel(args, policy_fn=None):
         return _finish(summary, False, "dual_required", command_times)
     if meta.get("telemetry") is not True:
         return _finish(summary, False, "telemetry_required", command_times)
-    if remaining < ACTION_RESERVE:
-        return _finish(summary, True, "time_budget", command_times)
     try:
-        status = S.send_control_request(
-            socket_path, {"cmd": "status"}, timeout=STATUS_TIMEOUT_SECONDS)
-    except Exception:
-        return _finish(summary, False, "input_error", command_times)
-    if not isinstance(status, dict) or status.get("ok") is not True:
-        return _finish(summary, False, "status_error", command_times)
-    if status.get("running") is not True:
-        return _finish(summary, False, "session_not_running", command_times)
-    if status.get("dual") is not True:
-        return _finish(summary, False, "dual_required", command_times)
+        if remaining < action_reserve:
+            return _finish(summary, True, "time_budget", command_times)
+        try:
+            status = S.send_control_request(
+                socket_path, {"cmd": "status"},
+                timeout=STATUS_TIMEOUT_SECONDS)
+        except Exception:
+            return _finish(summary, False, "input_error", command_times)
+        if not isinstance(status, dict) or status.get("ok") is not True:
+            return _finish(summary, False, "status_error", command_times)
+        if status.get("running") is not True:
+            return _finish(summary, False, "session_not_running", command_times)
+        if status.get("dual") is not True:
+            return _finish(summary, False, "dual_required", command_times)
 
-    pitch_path = directory / S.PITCH_FILE_NAME
-    loop_started = monotonic()
-    budget_end = loop_started + float(args.seconds)
-    next_tick = loop_started
-    last_seq = 0
-    state = {
-        "seq": None, "monotonic_ns": None, "rejected": None, "tick": None,
-        "phase": None, "score": None,
-    }
-    ok, reason = False, "not_started"
-    try:
-        while True:
-            now = monotonic()
-            if budget_end - now < ACTION_RESERVE:
-                ok, reason = True, "time_budget"
-                break
-            if now < next_tick:
-                sleep(next_tick - now)
+        pitch_path = directory / S.PITCH_FILE_NAME
+        loop_started = monotonic()
+        budget_end = loop_started + float(args.seconds)
+        next_tick = loop_started
+        last_seq = 0
+        state = {
+            "seq": None, "monotonic_ns": None, "rejected": None,
+            "tick": None, "phase": None, "score": None,
+        }
+        ok, reason = False, "not_started"
+        try:
+            while True:
                 now = monotonic()
-                if budget_end - now < ACTION_RESERVE:
+                if budget_end - now < action_reserve:
                     ok, reason = True, "time_budget"
                     break
-            try:
-                remaining = S.require_live_metadata(meta, hold_ms=HOLD_MS)
-            except S.SessionError as exc:
-                ok = "deadline" in str(exc)
-                reason = "time_budget" if ok else "session_error"
-                break
-            if remaining < ACTION_RESERVE:
-                ok, reason = True, "time_budget"
-                break
-            try:
-                read_started = monotonic()
-                raw = P.read(pitch_path, after=last_seq)
-            except Exception:
-                ok, reason = False, "stale"
-                break
-            if not isinstance(raw, dict):
-                ok, reason = False, "stale"
-                break
-            if raw.get("ok") is not True:
-                ok = False
-                reason = "malformed" if raw.get("error") == "invalid_sample" else "stale"
-                break
-            error, sample = _check_sample(raw, state)
-            if error is not None:
-                ok, reason = False, error
-                break
-            state.update(
-                seq=sample["seq"], monotonic_ns=sample["monotonic_ns"],
-                rejected=sample["rejected"], tick=sample["tick"],
-                phase=sample["phase"], score=sample["score"])
-            last_seq = sample["seq"]
-            summary["seq"] = sample["seq"]
-            summary["score"] = list(sample["score"])
-            summary["age_ms"] = sample["age_ms"]
-            if budget_end - monotonic() < ACTION_RESERVE:
-                ok, reason = True, "time_budget"
-                break
-            step = summary["commands"]
-            try:
-                first = _make_action(
-                    policy_fn(0, raw, args.home_attack,
-                              bool(getattr(args, "flip_z", False)), step))
-                second = _make_action(
-                    policy_fn(1, raw, args.home_attack,
-                              bool(getattr(args, "flip_z", False)), step))
-            except Exception:
-                ok, reason = False, "input_error"
-                break
-            try:
-                sent_at = monotonic()
-                remaining = min(budget_end - sent_at, S.require_live_metadata(meta, hold_ms=HOLD_MS))
-                if sample["age_ms"] + (sent_at - read_started) * 1000 > MAX_AGE_MS:
+                if now < next_tick:
+                    sleep(next_tick - now)
+                    now = monotonic()
+                    if budget_end - now < action_reserve:
+                        ok, reason = True, "time_budget"
+                        break
+                try:
+                    remaining = S.require_live_metadata(
+                        meta, hold_ms=ttl_ms)
+                except S.SessionError as exc:
+                    ok = "deadline" in str(exc)
+                    reason = "time_budget" if ok else "session_error"
+                    break
+                if remaining < action_reserve:
+                    ok, reason = True, "time_budget"
+                    break
+                try:
+                    read_started = monotonic()
+                    raw = P.read(pitch_path, after=last_seq)
+                except Exception:
                     ok, reason = False, "stale"
                     break
-                if remaining < ACTION_RESERVE:
+                if not isinstance(raw, dict):
+                    ok, reason = False, "stale"
+                    break
+                if raw.get("ok") is not True:
+                    ok = False
+                    reason = (
+                        "malformed"
+                        if raw.get("error") == "invalid_sample"
+                        else "stale"
+                    )
+                    break
+                error, sample = _check_sample(raw, state)
+                if error is not None:
+                    ok, reason = False, error
+                    break
+                state.update(
+                    seq=sample["seq"], monotonic_ns=sample["monotonic_ns"],
+                    rejected=sample["rejected"], tick=sample["tick"],
+                    phase=sample["phase"], score=sample["score"])
+                last_seq = sample["seq"]
+                summary["seq"] = sample["seq"]
+                summary["score"] = list(sample["score"])
+                summary["age_ms"] = sample["age_ms"]
+                if budget_end - monotonic() < action_reserve:
                     ok, reason = True, "time_budget"
                     break
-                response = S.send_control_request(
-                    socket_path,
-                    {"cmd": "pair", "first": first, "second": second},
-                    timeout=min(remaining, PAIR_TIMEOUT_SECONDS))
-            except Exception:
-                ok, reason = False, "input_error"
-                break
-            if not _check_pair_response(response):
-                ok, reason = False, "input_error"
-                break
-            for pad, key in (("pad0", "first"), ("pad1", "second")):
-                driver = response[key]["driver_read"]
-                for stage in ("press", "release"):
-                    if driver[stage]:
-                        summary["driver_reads"][pad][stage] += 1
-            summary["commands"] += 1
-            command_times.append(sent_at)
-            next_tick += LOOP_PERIOD
-            now = monotonic()
-            if next_tick <= now:
-                next_tick = now
-    except KeyboardInterrupt:
-        ok, reason = False, "interrupted"
-    return _finish(summary, ok, reason, command_times)
+                step = summary["commands"]
+                try:
+                    if continuous:
+                        first = _make_stream_action(
+                            policy_fn(
+                                0, raw, args.home_attack,
+                                bool(getattr(args, "flip_z", False)), step),
+                            ttl_ms)
+                        second = _make_stream_action(
+                            policy_fn(
+                                1, raw, args.home_attack,
+                                bool(getattr(args, "flip_z", False)), step),
+                            ttl_ms)
+                    else:
+                        first = _make_action(
+                            policy_fn(
+                                0, raw, args.home_attack,
+                                bool(getattr(args, "flip_z", False)), step))
+                        second = _make_action(
+                            policy_fn(
+                                1, raw, args.home_attack,
+                                bool(getattr(args, "flip_z", False)), step))
+                except Exception:
+                    ok, reason = False, "input_error"
+                    break
+                try:
+                    sent_at = monotonic()
+                    remaining = min(
+                        budget_end - sent_at,
+                        S.require_live_metadata(meta, hold_ms=ttl_ms))
+                    if (
+                        sample["age_ms"]
+                        + (sent_at - read_started) * 1000
+                        > MAX_AGE_MS
+                    ):
+                        ok, reason = False, "stale"
+                        break
+                    if remaining < action_reserve:
+                        ok, reason = True, "time_budget"
+                        break
+                    if continuous:
+                        payload = {
+                            "cmd": "stream_pair", "first": first,
+                            "second": second, "ttl_ms": ttl_ms,
+                        }
+                    else:
+                        payload = {
+                            "cmd": "pair", "first": first, "second": second,
+                        }
+                    response = S.send_control_request(
+                        socket_path, payload,
+                        timeout=min(remaining, PAIR_TIMEOUT_SECONDS))
+                except Exception:
+                    ok, reason = False, "input_error"
+                    break
+                if continuous:
+                    response_ok = _check_stream_response(response, ttl_ms)
+                else:
+                    response_ok = _check_pair_response(response)
+                if not response_ok:
+                    ok, reason = False, "input_error"
+                    break
+                if not continuous:
+                    for pad, key in (("pad0", "first"), ("pad1", "second")):
+                        driver = response[key]["driver_read"]
+                        for stage in ("press", "release"):
+                            if driver[stage]:
+                                summary["driver_reads"][pad][stage] += 1
+                summary["commands"] += 1
+                command_times.append(sent_at)
+                next_tick += loop_period
+                now = monotonic()
+                if next_tick <= now:
+                    next_tick = now
+        except KeyboardInterrupt:
+            ok, reason = False, "interrupted"
+        return _finish(summary, ok, reason, command_times)
+    finally:
+        if continuous:
+            release = _release_all(socket_path)
+            summary["release_all"] = release
+            if not release["ok"]:
+                if summary.get("ok") is True:
+                    summary["reason"] = "release_failed"
+                summary["ok"] = False
 
 
 def build_parser():
@@ -439,6 +675,8 @@ def build_parser():
     parser.add_argument("--seconds", type=_parse_seconds, default=5.0)
     parser.add_argument("--home-attack", choices=("left", "right"), required=True)
     parser.add_argument("--flip-z", action="store_true")
+    parser.add_argument("--continuous", action="store_true", default=False,
+                        help="stream lease-refreshed paired controls at ~15 Hz")
     return parser
 
 

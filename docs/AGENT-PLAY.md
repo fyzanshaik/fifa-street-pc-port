@@ -183,6 +183,30 @@ locations and proximity are assumptions. The loop stops on missing,
 stale, paused or ambiguous state. Check the reason and a fresh frame.
 An accepted command alone cannot establish movement or a shot.
 
+For faster play, run both policies locally against the same fresh sample.
+The continuous loop targets 15 updates per second. It keeps the sticks
+engaged between decisions and can request sprint, tackle, pass and shot.
+Run only after confirming active gameplay and direction as above.
+
+```sh
+python3 scripts/restreet-duel.py --session "$id" --confirmed-play --home-attack right --continuous --seconds 15
+```
+
+The loop replaces both pad states every update with a 350 ms expiry.
+It requests neutral on exit. Require `release_all.ok`, check the stop
+reason, and reassess the screen before restarting. A failed release
+requires stopping input and checking the supervisor. In streaming mode
+the packet values acknowledge bridge updates. The driver-read counters
+remain zero because the client does not wait for each press and release.
+Use the slower paired mode for that test.
+
+For your own local policy use the supervisor's `stream_pair` request
+with `first`, `second` and `ttl_ms` (100–1500), then `release_all` in a
+finally block. The shell equivalents are `restreet.py stream-pair` and
+`restreet.py release`. The shared expiry controls both pads. Keep all
+movement decisions local and discard stale observations. Never stream
+through a menu or queue inputs while waiting on a model.
+
 After stopping the game, inspect the last 1,024 samples at most.
 
 ```sh
