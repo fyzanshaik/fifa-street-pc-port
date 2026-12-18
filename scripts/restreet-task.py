@@ -97,6 +97,10 @@ def _agent_from_args(args: argparse.Namespace, side: str, kind: str) -> MT.Agent
             getattr(args, prefix + "artificial_latency_ms")
             if getattr(args, prefix + "artificial_latency_ms") is not None else 0.0
         ),
+        fallback_mode=(
+            getattr(args, prefix + "fallback_mode")
+            if getattr(args, prefix + "fallback_mode") is not None else "predictive"
+        ),
     )
 
 
@@ -122,6 +126,8 @@ def build_spec_from_args(args: argparse.Namespace) -> MT.MatchTaskSpec:
             home.trigger_mode = spec.home_agent.trigger_mode
         if args.home_artificial_latency_ms is None:
             home.artificial_latency_ms = spec.home_agent.artificial_latency_ms
+        if args.home_fallback_mode is None:
+            home.fallback_mode = spec.home_agent.fallback_mode
         home.min_call_interval_s = spec.home_agent.min_call_interval_s
         if args.away_model is None:
             away.model = spec.away_agent.model
@@ -137,6 +143,8 @@ def build_spec_from_args(args: argparse.Namespace) -> MT.MatchTaskSpec:
             away.trigger_mode = spec.away_agent.trigger_mode
         if args.away_artificial_latency_ms is None:
             away.artificial_latency_ms = spec.away_agent.artificial_latency_ms
+        if args.away_fallback_mode is None:
+            away.fallback_mode = spec.away_agent.fallback_mode
         away.min_call_interval_s = spec.away_agent.min_call_interval_s
         if args.artificial_latency_ms is not None:
             home.artificial_latency_ms = float(args.artificial_latency_ms)
@@ -156,10 +164,13 @@ def build_spec_from_args(args: argparse.Namespace) -> MT.MatchTaskSpec:
             home_agent=home,
             away_agent=away,
             verification=spec.verification,
+            full_match=(
+                args.full_match if args.full_match is not None else spec.full_match
+            ),
         )
         return spec.validate()
     mode = args.mode or "ai-vs-ai"
-    home_kind = args.home or "predictive"
+    home_kind = args.home or ("human" if mode == "human-vs-ai" else "predictive")
     away_kind = args.away or ("cpu" if mode == "ai-vs-cpu" else "predictive")
     home = _agent_from_args(args, "home", home_kind)
     away = _agent_from_args(args, "away", away_kind)
@@ -178,6 +189,7 @@ def build_spec_from_args(args: argparse.Namespace) -> MT.MatchTaskSpec:
         home_agent=home,
         away_agent=away,
         verification=MT.VerificationSpec(),
+        full_match=bool(args.full_match),
     )
     return spec.validate()
 
@@ -185,6 +197,27 @@ def build_spec_from_args(args: argparse.Namespace) -> MT.MatchTaskSpec:
 # ---------------------------------------------------------------------------
 # Run command
 # ---------------------------------------------------------------------------
+
+def _clock_number(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _valid_stream_one_response(response: Any, ttl_ms: int) -> bool:
+    if not isinstance(response, dict) or response.get("ok") is not True:
+        return False
+    if response.get("error") is not None:
+        return False
+    if "ttl_ms" in response and response.get("ttl_ms") != ttl_ms:
+        return False
+    if "player" in response and response.get("player") != 1:
+        return False
+    return True
+
 
 def run_task(args: argparse.Namespace) -> int:
     session_id = S.validate_session_id(args.session)
@@ -196,6 +229,8 @@ def run_task(args: argparse.Namespace) -> int:
         raise S.SessionError("ai-vs-ai match task requires a dual session")
     if spec.mode == "ai-vs-cpu" and meta.get("dual") is True:
         raise S.SessionError("ai-vs-cpu match task requires a single-pad session")
+    if spec.mode == "human-vs-ai" and meta.get("human_ai") is not True:
+        raise S.SessionError("human-vs-ai match task requires a human_ai session")
 
     # Allow Worker W2's provisioner to run menus/setup before we take the control loop.
     provisioning_result: Optional[Dict[str, Any]] = None
@@ -205,6 +240,8 @@ def run_task(args: argparse.Namespace) -> int:
             detail = provisioning_result.get("error") or provisioning_result.get("code")
             raise S.SessionError("match provisioning failed: " + str(detail or "unknown"))
         directory, meta, socket_path = S.control_socket_path(session_id)
+        if spec.mode == "human-vs-ai" and meta.get("human_ai") is not True:
+            raise S.SessionError("human-vs-ai match task requires a human_ai session")
 
     events_path = Path(args.events_jsonl) if args.events_jsonl else directory / "task-events.jsonl"
     effects_path = Path(args.effects_jsonl) if args.effects_jsonl else directory / "action-effects.jsonl"
@@ -268,11 +305,20 @@ def run_task(args: argparse.Namespace) -> int:
     last_progress_log = started_mono
     phase2_since: Optional[float] = None
     last_kickoff_nudge_mono: float = 0.0
+    saw_first_half_active = False
+    halftime_resumed = False
+    saw_second_half_active = False
+    halftime_reached = False
+    halftime_wait_since: Optional[float] = None
+    halftime_nudge_attempts = 0
+    last_halftime_nudge_mono = 0.0
+    full_time_wait_since: Optional[float] = None
 
     def safe_release() -> bool:
         nonlocal releases_sent
+        payload = {"cmd": "release_all"}
         try:
-            response = client.request({"cmd": "release_all"}, timeout=3.0)
+            response = client.request(payload, timeout=3.0)
             releases_sent += 1
             ok = isinstance(response, dict) and response.get("ok") is True
             if not ok:
@@ -281,7 +327,7 @@ def run_task(args: argparse.Namespace) -> int:
         except Exception as exc:
             releases_sent += 1
             try:
-                response = S.send_control_request(socket_path, {"cmd": "release_all"}, timeout=3.0)
+                response = S.send_control_request(socket_path, payload, timeout=3.0)
                 ok = isinstance(response, dict) and response.get("ok") is True
                 if not ok:
                     log_event({"event": "release_error", "error": str(response)[:200]})
@@ -297,6 +343,7 @@ def run_task(args: argparse.Namespace) -> int:
         log_event({"event": "start", "task_id": spec.task_id, "session_id": session_id,
                    "mode": spec.mode, "match_type": spec.match_type, "hz": spec.hz,
                    "max_match_seconds": spec.max_match_seconds,
+                   "full_match": spec.full_match,
                    "provisioning": provisioning_result})
         if not isinstance(status, dict) or status.get("running") is not True:
             exit_reason = "session_not_running"
@@ -351,6 +398,8 @@ def run_task(args: argparse.Namespace) -> int:
                 has_p1 = isinstance(active_pair, (list, tuple)) and len(active_pair) == 2 and int(active_pair[1]) >= 0
                 if spec.mode == "ai-vs-ai":
                     players_active = has_p0 and has_p1
+                elif spec.mode == "human-vs-ai":
+                    players_active = has_p1
                 else:
                     players_active = has_p0
                 is_live_play = (
@@ -358,22 +407,78 @@ def run_task(args: argparse.Namespace) -> int:
                     and players_active
                 )
                 if not is_live_play:
+                    now_idle = time.monotonic()
                     if state == "ACTIVE_PLAY":
                         if not safe_release():
                             fatal_error = "release_failed"
                         if active_started_mono is not None:
-                            active_accumulated += time.monotonic() - active_started_mono
+                            active_accumulated += now_idle - active_started_mono
                             active_started_mono = None
                         state = "PAUSED_OR_STOPPAGE"
                         log_event({"event": "segment_end", "seq": seq, "clock": raw.get("clock"),
                                    "score": raw.get("score")})
+                    # Full-regulation full-time stop once the second half has ended.
+                    if (spec.full_match and saw_second_half_active
+                            and last_clock is not None
+                            and (last_clock >= 2380 or last_clock == 0)):
+                        if full_time_wait_since is None:
+                            full_time_wait_since = now_idle
+                        if now_idle - full_time_wait_since >= 6.0:
+                            exit_reason = "full_time"
+                            log_event({"event": "full_time", "seq": seq,
+                                       "clock": last_clock, "score": last_score})
+                            break
+                    else:
+                        full_time_wait_since = None
+                    # Automatic halftime resume nudge for agent-only modes.
+                    halftime_out = (
+                        saw_first_half_active and not halftime_resumed
+                        and last_clock is not None and last_clock >= 1190
+                        and (phase != ONLY_PHASE or paused == 1)
+                    )
+                    if halftime_out:
+                        halftime_reached = True
+                        if halftime_wait_since is None:
+                            halftime_wait_since = now_idle
+                        if (spec.mode in ("ai-vs-ai", "ai-vs-cpu")
+                                and halftime_nudge_attempts < 3
+                                and now_idle - halftime_wait_since >= 4.5
+                                and (halftime_nudge_attempts == 0
+                                     or now_idle - last_halftime_nudge_mono >= 5.0)):
+                            try:
+                                r_nudge = client.request(
+                                    {"cmd": "act", "player": 0, "buttons": "A",
+                                     "lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0,
+                                     "lt": 0.0, "rt": 0.0, "hold_ms": 180},
+                                    timeout=min(remaining, 4.0),
+                                )
+                                last_halftime_nudge_mono = time.monotonic()
+                                halftime_nudge_attempts += 1
+                                log_event({
+                                    "event": "halftime_resume_nudge", "pad": 0,
+                                    "attempt": halftime_nudge_attempts, "seq": seq,
+                                    "clock": last_clock,
+                                    "ok": isinstance(r_nudge, dict) and r_nudge.get("ok") is True,
+                                })
+                            except Exception as exc:
+                                last_halftime_nudge_mono = time.monotonic()
+                                halftime_nudge_attempts += 1
+                                log_event({
+                                    "event": "halftime_resume_nudge", "pad": 0,
+                                    "attempt": halftime_nudge_attempts, "seq": seq,
+                                    "clock": last_clock, "ok": False,
+                                    "error": type(exc).__name__ + ": " + str(exc)[:160],
+                                })
+                    elif not halftime_resumed:
+                        halftime_wait_since = None
                     # Auto-nudge post-goal / opening kickoffs cleanly when waiting in phase == 2.
-                    if phase == 2 and paused == 0 and players_active and age_ms <= MAX_AGE_MS:
-                        now_p2 = time.monotonic()
+                    if (spec.mode != "human-vs-ai"
+                            and phase == 2 and paused == 0 and players_active
+                            and age_ms <= MAX_AGE_MS):
                         if phase2_since is None:
-                            phase2_since = now_p2
-                        elif (now_p2 - phase2_since >= 1.8
-                              and now_p2 - last_kickoff_nudge_mono >= 3.0):
+                            phase2_since = now_idle
+                        elif (now_idle - phase2_since >= 1.8
+                              and now_idle - last_kickoff_nudge_mono >= 3.0):
                             cand = raw.get("candidate_team")
                             pad = int(cand) if cand in (0, 1) and (spec.mode == "ai-vs-ai" or cand == 0) else 0
                             nudge_lx = -0.5 if pad == 0 else 0.5
@@ -396,14 +501,18 @@ def run_task(args: argparse.Namespace) -> int:
                     next_tick = time.monotonic() + IDLE_POLL_SECONDS
                     continue
                 phase2_since = None
+                if not halftime_resumed:
+                    halftime_wait_since = None
+                full_time_wait_since = None
 
                 score = raw.get("score")
                 clock = raw.get("clock")
+                clock_value = _clock_number(clock)
                 if last_score is not None and score != last_score:
                     log_event({"event": "score_change", "seq": seq, "clock": clock,
                                "score": score})
                 last_score = score
-                last_clock = clock
+                last_clock = clock_value
 
                 if state != "ACTIVE_PLAY":
                     active_segments += 1
@@ -434,7 +543,7 @@ def run_task(args: argparse.Namespace) -> int:
                         "home_attack": home_attack,
                     })
                     for side, agent in (("home", home_agent), ("away", away_agent)):
-                        if agent.kind == "cpu":
+                        if agent.kind in ("cpu", "human"):
                             continue
                         if not agent.warmup_built:
                             info = agent.warm_up(home_attack)
@@ -446,6 +555,23 @@ def run_task(args: argparse.Namespace) -> int:
                                 "catalog_source": info.get("catalog_source"),
                             })
                             warmup_logged[side] = True
+
+                if clock_value is not None and clock_value < 1200:
+                    saw_first_half_active = True
+                if halftime_swaps >= 1:
+                    halftime_reached = True
+                second_half = (
+                    halftime_reached or halftime_resumed
+                    or (clock_value is not None and clock_value > 1200)
+                    or halftime_swaps >= 1
+                )
+                if second_half:
+                    halftime_reached = True
+                    if saw_first_half_active and not halftime_resumed:
+                        halftime_resumed = True
+                        log_event({"event": "halftime_resumed", "seq": seq,
+                                   "clock": clock_value, "score": score})
+                    saw_second_half_active = True
 
                 current_home_attack = home_attack or "left"
                 t_req = time.monotonic()
@@ -496,6 +622,45 @@ def run_task(args: argparse.Namespace) -> int:
                         next_tick = time.monotonic() + IDLE_POLL_SECONDS
                         continue
                     log_home_result = home_result
+                    log_away_result = away_result
+                elif spec.mode == "human-vs-ai":
+                    away_result = away_agent.step(raw, home_attack=current_home_attack,
+                                                  flip_z=bool(args.flip_z))
+                    try:
+                        second = MT.make_stream_payload_action(away_result["action"], STREAM_TTL_MS)
+                    except ValueError as exc:
+                        fatal_error = "invalid_action: " + str(exc)
+                        exit_reason = "invalid_action"
+                        break
+                    payload = {
+                        "cmd": "stream_one", "player": 1, "action": second,
+                        "ttl_ms": STREAM_TTL_MS,
+                    }
+                    try:
+                        resp = client.request(payload, timeout=min(remaining, 3.0))
+                    except Exception as exc:
+                        log_event({"event": "stream_error", "seq": seq,
+                                   "error": type(exc).__name__ + ": " + str(exc)[:200]})
+                        if not safe_release():
+                            fatal_error = "release_failed"
+                        state = "PAUSED_OR_STOPPAGE"
+                        if active_started_mono is not None:
+                            active_accumulated += time.monotonic() - active_started_mono
+                            active_started_mono = None
+                        next_tick = time.monotonic() + IDLE_POLL_SECONDS
+                        continue
+                    ipc_ms = (time.monotonic() - t_req) * 1000.0
+                    if not _valid_stream_one_response(resp, STREAM_TTL_MS):
+                        log_event({"event": "stream_error", "seq": seq,
+                                   "error": "invalid_stream_response"})
+                        if not safe_release():
+                            fatal_error = "release_failed"
+                        state = "PAUSED_OR_STOPPAGE"
+                        if active_started_mono is not None:
+                            active_accumulated += time.monotonic() - active_started_mono
+                            active_started_mono = None
+                        next_tick = time.monotonic() + IDLE_POLL_SECONDS
+                        continue
                     log_away_result = away_result
                 else:
                     home_result = home_agent.step(raw, home_attack=current_home_attack,
@@ -641,6 +806,10 @@ def run_task(args: argparse.Namespace) -> int:
         "release_all_ok": bool(release_ok),
         "active_segments": active_segments,
         "halftime_swaps": halftime_swaps,
+        "full_match": bool(spec.full_match),
+        "halftime_resumed": bool(halftime_resumed),
+        "saw_second_half_active": bool(saw_second_half_active),
+        "halftime_resume_attempts": halftime_nudge_attempts,
         "home_attack_final": home_attack,
         "active_seconds": round(active_accumulated, 3),
         "score_final": last_score,
@@ -729,12 +898,15 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--session", required=True)
     run.add_argument("--spec", default=None)
     run.add_argument("--task-id", default=None)
-    run.add_argument("--home", choices=MT.POLICY_KINDS, default=None)
+    run.add_argument("--home", choices=MT.POLICY_KINDS + ("human",), default=None)
     run.add_argument("--away", choices=MT.POLICY_KINDS + ("cpu",), default=None)
     run.add_argument("--mode", choices=MT.VALID_MODES, default=None)
     run.add_argument("--match-type", choices=MT.VALID_MATCH_TYPES, default=None)
     run.add_argument("--seconds", type=float, default=None)
     run.add_argument("--hz", type=float, default=None)
+    run.add_argument("--full-match", dest="full_match", action="store_true",
+                     default=None,
+                     help="auto-resume halftime and exit cleanly at full time")
     run.add_argument("--identical-teams", dest="identical_teams", action="store_true",
                      default=None)
     run.add_argument("--no-identical-teams", dest="identical_teams", action="store_false")
@@ -756,6 +928,8 @@ def build_parser() -> argparse.ArgumentParser:
         run.add_argument("--" + side + "-trigger-mode", choices=MT.VALID_TRIGGER_MODES,
                          default=None)
         run.add_argument("--" + side + "-artificial-latency-ms", type=float, default=None)
+        run.add_argument("--" + side + "-fallback-mode",
+                         choices=MT.VALID_FALLBACK_MODES, default=None)
 
     verify = subparsers.add_parser("verify", help="verify one match task session directory")
     verify.add_argument("--session-dir", required=True)

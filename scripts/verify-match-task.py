@@ -984,7 +984,7 @@ def _active_sample_mode(row: Dict[str, Any], mode: str) -> bool:
         return False
     if active[0] < 0:
         return False
-    if mode == "ai-vs-ai" and active[1] < 0:
+    if mode in ("ai-vs-ai", "human-vs-ai") and active[1] < 0:
         return False
     return True
 
@@ -1122,6 +1122,7 @@ def verify_session(
 
     # Pad activity / isolation checks.
     dual = session_json.get("dual") if session_json else None
+    session_human_ai = bool(session_json and session_json.get("human_ai") is True)
     home_active_seen = False
     away_active_seen = False
     active_samples: List[Dict[str, Any]] = []
@@ -1138,17 +1139,24 @@ def verify_session(
         pad_isolation_ok = dual is True
         pads_active = pad_isolation_ok and home_active_seen and away_active_seen
         pad_detail = "dual session with active[0]>=0 and active[1]>=0 observed"
+    elif mode == "human-vs-ai":
+        pad_isolation_ok = session_human_ai
+        pads_active = pad_isolation_ok and home_active_seen and away_active_seen
+        pad_detail = "human_ai session with active[0]>=0 and active[1]>=0 observed"
     else:
         pad_isolation_ok = dual is False
         pads_active = pad_isolation_ok and home_active_seen
         pad_detail = "single-pad agent-cpu session with pad 0 active and pad 1 isolated"
-    pad_required = require_both_pads_active if mode == "ai-vs-ai" else True
+    pad_required = (
+        require_both_pads_active if mode in ("ai-vs-ai", "human-vs-ai") else True
+    )
     checks.append(_check(
         "pads_active_and_isolated", pads_active, pad_required,
         pad_detail,
         {
             "mode": mode,
             "session_dual": dual,
+            "session_human_ai": session_human_ai,
             "pad_isolation_ok": pad_isolation_ok,
             "home_active_seen": home_active_seen,
             "away_active_seen": away_active_seen,
@@ -1191,9 +1199,16 @@ def verify_session(
     # Commands check.
     commands = task_run.get("commands")
     effect_commands = set()
+    home_effect_rows = 0
+    away_effect_rows = 0
     for row in effects_rows or []:
         if isinstance(row.get("command_index"), int):
             effect_commands.add(row["command_index"])
+        if row.get("team") == 1 or (row.get("team") not in (0, 1)
+                                    and row.get("side") == "away"):
+            away_effect_rows += 1
+        else:
+            home_effect_rows += 1
     commands_value = commands if isinstance(commands, int) else 0
     commands_ok = commands_value >= min_commands and (effects_rows is not None)
     checks.append(_check(
@@ -1203,6 +1218,8 @@ def verify_session(
             "commands": commands_value,
             "min_commands": min_commands,
             "action_effect_rows": len(effects_rows or []),
+            "home_effect_rows": home_effect_rows,
+            "away_effect_rows": away_effect_rows,
             "distinct_effect_commands": len(effect_commands),
             "effect_parse_errors": effects_bad,
         },
@@ -1416,6 +1433,7 @@ def verify_session(
         "halves_played": halves_played,
         "halftime_swaps": int(task_run.get("halftime_swaps", 0) or 0),
         "active_segments": task_run.get("active_segments"),
+        "commands_by_side": {"home": home_effect_rows, "away": away_effect_rows},
         "possession_pct": possession_pct,
         "possession_samples": possession_counts,
         "passes": passes,
@@ -1447,6 +1465,8 @@ def verify_session(
         "elapsed_seconds": result_json.get("elapsed_seconds") if result_json else None,
         "session_state": session_state,
         "dual": dual,
+        "human_ai": session_human_ai,
+        "session_human_ai": session_human_ai,
         "telemetry": session_json.get("telemetry") if session_json else None,
         "preset": session_json.get("preset") if session_json else None,
         "pads_active": pads_active,

@@ -56,11 +56,13 @@ class FakeGame:
 
 
 class FakePad:
-    def __init__(self, socket_path, dual=False):
+    def __init__(self, socket_path, dual=False, human_ai=False):
         self.socket_path = socket_path
         self.dual = dual
+        self.human_ai = human_ai
         self.actions = []
         self.pair_actions = []
+        self.stream_actions = []
         self.closed = False
         self.response = {"ok": True, "packet": 7}
         self.pair_response = {
@@ -68,6 +70,14 @@ class FakePad:
             "first": {"ok": True, "packet": 8},
             "second": {"ok": True, "packet": 9},
             "hold_elapsed_ms": 220.0,
+        }
+        self.stream_one_response = {
+            "ok": True, "player": 1, "ack_packet": 11, "packet": 11,
+            "ttl_ms": 350, "error": None,
+        }
+        self.release_calls = 0
+        self.release_response = {
+            "ok": True, "first": {"ok": True}, "second": None, "error": None,
         }
 
     def act(self, player=0, **kwargs):
@@ -77,6 +87,18 @@ class FakePad:
     def act_pair(self, first, second):
         self.pair_actions.append((first, second))
         return dict(self.pair_response)
+
+    def stream_one(self, action, ttl_ms=350, player=1, timeout=None):
+        self.stream_actions.append(
+            {"player": player, "ttl_ms": ttl_ms, **action})
+        response = dict(self.stream_one_response)
+        response["player"] = player
+        response["ttl_ms"] = ttl_ms
+        return response
+
+    def release_all(self, timeout=None):
+        self.release_calls += 1
+        return dict(self.release_response)
 
     def close(self):
         self.closed = True
@@ -147,7 +169,8 @@ def write_pitch_file(path, seq=1, age_ms=0.0, rejected=0, tick=None):
     Path(path).write_bytes(data)
 
 
-def make_running_session(logs, session_id="capture-test", deadline=30.0, dual=None):
+def make_running_session(logs, session_id="capture-test", deadline=30.0, dual=None,
+                         human_ai=None):
     directory = Path(logs) / session_id
     frames = directory / "frames"
     frames.mkdir(parents=True)
@@ -159,6 +182,8 @@ def make_running_session(logs, session_id="capture-test", deadline=30.0, dual=No
     }
     if dual is not None:
         meta["dual"] = dual
+    if human_ai is not None:
+        meta["human_ai"] = human_ai
     (directory / "session.json").write_text(json.dumps(meta))
     return directory, frames
 
@@ -661,6 +686,186 @@ class SessionUnitTests(unittest.TestCase):
                 session, frames, socket_path, "native", base, dual=True)
             self.assertEqual(native_dual["RESTREET_CONTROL_MODE"], "ai-ai")
             self.assertEqual(native_dual["REX_NATIVE_LIBC_HOOKS"], "1")
+
+    def test_environment_human_ai_mode_and_mutual_exclusion(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            session = root / "session"
+            frames = session / "frames"
+            socket_path = root / "pad.sock"
+            base = {
+                "PATH": "/usr/bin",
+                "RESTREET_CONTROL_MODE": "ai-ai",
+            }
+            human = S.build_game_environment(
+                session, frames, socket_path, "normal", base, human_ai=True)
+            self.assertEqual(human["RESTREET_CONTROL_MODE"], "human-ai")
+            native_human = S.build_game_environment(
+                session, frames, socket_path, "native", base, human_ai=True)
+            self.assertEqual(native_human["RESTREET_CONTROL_MODE"], "human-ai")
+            with self.assertRaisesRegex(
+                S.SessionError, "mutually exclusive"
+            ):
+                S.build_game_environment(
+                    session, frames, socket_path, "normal", base,
+                    dual=True, human_ai=True)
+            with self.assertRaisesRegex(
+                S.SessionError, "mutually exclusive"
+            ):
+                S.start_session(30, dual=True, human_ai=True)
+            with self.assertRaisesRegex(
+                S.SessionError, "mutually exclusive"
+            ):
+                S.SessionSupervisor(
+                    "both", root, "normal", 30, FakeGame(), FakePad("pad"),
+                    dual=True, human_ai=True)
+            app = make_app(root / "out")
+            logs = root / "logs"
+            spawned = []
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "preflight_app", lambda path: None), \
+                 patch.object(S.subprocess, "Popen",
+                              side_effect=lambda *a, **k: spawned.append((a, k))):
+                code, payload, _ = run_cli([
+                    "start", "--seconds", "30", "--app", str(app),
+                    "--dual", "--human-ai"])
+            self.assertEqual(code, 1)
+            self.assertFalse(payload["ok"])
+            self.assertIn("mutually exclusive", payload["error"])
+            self.assertEqual(spawned, [])
+
+    def test_supervisor_human_ai_stream_one_and_player_rules(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            action_log = root / "actions.jsonl"
+            action_log.write_text("", encoding="utf-8")
+            game = FakeGame()
+            pad = FakePad("pad", human_ai=True)
+            supervisor = S.SessionSupervisor(
+                "human-id", root, "normal", 30, game, pad,
+                deadline_mono=S.monotonic() + 30,
+                deadline_unix=S.wall_time() + 30,
+                action_log=action_log, human_ai=True)
+            status = supervisor.status()
+            self.assertTrue(status["human_ai"])
+            self.assertFalse(status["dual"])
+
+            action = S.normalize_action_fields(
+                {"buttons": "A", "hold_ms": 40})
+            refused = supervisor.act(action, 0)
+            self.assertFalse(refused["ok"])
+            self.assertIn("human-ai", refused["error"])
+            self.assertEqual(pad.actions, [])
+            self.assertTrue(supervisor.act(action, 1)["ok"])
+            self.assertEqual(pad.actions[0]["player"], 1)
+
+            endpoint = S.ControlEndpoint(
+                root / "ctl.sock", supervisor.handle_control)
+            endpoint.start()
+            try:
+                status = S.send_control_request(
+                    endpoint.path, {"cmd": "status"})
+                self.assertTrue(status["human_ai"])
+                self.assertFalse(status["dual"])
+                streamed = S.send_control_request(endpoint.path, {
+                    "cmd": "stream_one", "player": 1, "buttons": "B",
+                    "lx": 0.5, "ttl_ms": 400})
+                self.assertTrue(streamed["ok"])
+                self.assertEqual(streamed["player"], 1)
+                self.assertEqual(streamed["ttl_ms"], 400)
+                self.assertEqual(len(pad.stream_actions), 1)
+                sent = pad.stream_actions[0]
+                self.assertEqual(sent["player"], 1)
+                self.assertEqual(sent["ttl_ms"], 400)
+                self.assertEqual(sent["buttons"], "B")
+                self.assertEqual(sent["lx"], 0.5)
+                self.assertEqual(sent["hold_ms"], 220)
+
+                for request in (
+                    {"cmd": "stream_one", "player": 0, "buttons": "A",
+                     "ttl_ms": 350},
+                    {"cmd": "stream_one", "player": 1, "buttons": "A",
+                     "ttl_ms": 99},
+                    {"cmd": "stream_one", "player": 1, "buttons": "A",
+                     "ttl_ms": 350, "x": 1},
+                    {"cmd": "stream_one", "player": 2, "buttons": "A",
+                     "ttl_ms": 350},
+                ):
+                    response = S.send_control_request(endpoint.path, request)
+                    self.assertFalse(response["ok"])
+                self.assertEqual(len(pad.stream_actions), 1)
+                released = S.send_control_request(
+                    endpoint.path, {"cmd": "release_all"})
+                self.assertTrue(released["ok"])
+                self.assertEqual(pad.release_calls, 1)
+            finally:
+                endpoint.close()
+
+            lines = [
+                json.loads(line)
+                for line in action_log.read_text().splitlines()
+            ]
+            self.assertEqual(len(lines), 7)
+            self.assertEqual(lines[0]["player"], 0)
+            self.assertFalse(lines[0]["ok"])
+            self.assertTrue(lines[1]["ok"])
+            self.assertEqual(lines[1]["player"], 1)
+            self.assertTrue(lines[2]["ok"])
+            self.assertEqual(lines[2]["player"], 1)
+            self.assertEqual(lines[2]["ttl_ms"], 400)
+            self.assertEqual(lines[2]["buttons"], "B")
+            self.assertEqual(lines[2]["ack_packet"], 11)
+            self.assertFalse(lines[3]["ok"])
+            self.assertIn("human-ai", lines[3]["error"])
+            self.assertIn("ttl_ms", lines[4]["error"])
+            self.assertFalse(lines[5]["ok"])
+            self.assertIn("player", lines[5]["error"])
+            self.assertTrue(lines[6]["ok"])
+
+    def test_human_ai_cli_refuses_player0_and_sends_player1(self):
+        with tempfile.TemporaryDirectory() as raw:
+            logs = Path(raw)
+            make_running_session(
+                logs, session_id="human-cli", dual=False, human_ai=True)
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "send_control_request",
+                              return_value={"ok": True, "player": 1}) as send:
+                code, payload, _ = run_cli([
+                    "act", "--session", "human-cli", "--player", "0",
+                    "--buttons", "A"])
+                self.assertEqual(code, 1)
+                self.assertFalse(payload["ok"])
+                self.assertIn("human-ai", payload["error"])
+                send.assert_not_called()
+
+                code, payload, _ = run_cli([
+                    "act", "--session", "human-cli", "--player", "1",
+                    "--buttons", "A", "--hold-ms", "40"])
+                self.assertEqual(code, 0)
+                self.assertTrue(payload["ok"])
+                self.assertEqual(send.call_args.args[1]["player"], 1)
+                self.assertEqual(send.call_args.args[1]["buttons"], "A")
+
+                send.reset_mock()
+                code, payload, _ = run_cli([
+                    "stream-one", "--session", "human-cli",
+                    "--player", "1", "--buttons", "B", "--lx", "0.5",
+                    "--ttl-ms", "400"])
+                self.assertEqual(code, 0)
+                sent = send.call_args.args[1]
+                self.assertEqual(sent["cmd"], "stream_one")
+                self.assertEqual(sent["player"], 1)
+                self.assertEqual(sent["ttl_ms"], 400)
+                self.assertEqual(sent["buttons"], "B")
+                self.assertEqual(sent["lx"], 0.5)
+
+                send.reset_mock()
+                code, payload, _ = run_cli([
+                    "stream-one", "--session", "human-cli",
+                    "--player", "0", "--buttons", "B"])
+                self.assertEqual(code, 1)
+                self.assertFalse(payload["ok"])
+                send.assert_not_called()
 
     def test_capture_locked_metadata_keeps_original_deadline(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -1646,6 +1851,115 @@ class SessionCLITests(unittest.TestCase):
                 self.assertEqual(ended_code, 0)
                 self.assertFalse(ended["running"])
                 self.assertTrue(ended["dual"])
+
+    def test_start_human_ai_session_metadata_status_and_stream_one(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            logs = root / "logs"
+            app = make_app(root / "out")
+            output = io.StringIO()
+            fake_game = FakeGame()
+            fake_pad = FakePad("unused", human_ai=True)
+            pad_calls = []
+            spawned = {}
+
+            def fake_create_pad(path, dual=False, human_ai=False):
+                pad_calls.append(
+                    {"path": path, "dual": dual, "human_ai": human_ai})
+                return fake_pad
+
+            def fake_popen(arguments, **kwargs):
+                spawned["arguments"] = arguments
+                spawned["kwargs"] = kwargs
+                return fake_game
+
+            with patch.object(S, "LOGS_DIR", logs), \
+                 patch.object(S, "preflight_app", lambda path: None), \
+                 patch.object(S, "create_pad", side_effect=fake_create_pad), \
+                 patch.object(S.subprocess, "Popen", side_effect=fake_popen), \
+                 patch.object(S, "_stdin_should_monitor", return_value=False):
+                result = {}
+                thread = threading.Thread(
+                    target=lambda: result.setdefault(
+                        "code", S.start_session(
+                            30, app=app, preset="normal", output=output,
+                            human_ai=True)),
+                    daemon=True)
+                thread.start()
+                deadline = time.monotonic() + 5.0
+                session_id = None
+                while time.monotonic() < deadline:
+                    if logs.exists():
+                        for entry in logs.iterdir():
+                            if ((entry / "session.json").exists()
+                                    and output.getvalue().strip()):
+                                session_id = entry.name
+                                break
+                    if session_id is not None:
+                        break
+                    time.sleep(0.01)
+                self.assertIsNotNone(session_id)
+                session_path = logs / session_id
+                started = json.loads(output.getvalue().strip().splitlines()[0])
+                self.assertTrue(started["ok"])
+                self.assertTrue(started["human_ai"])
+                self.assertFalse(started["dual"])
+                self.assertEqual(
+                    spawned["kwargs"]["env"]["RESTREET_CONTROL_MODE"],
+                    "human-ai")
+                meta = json.loads((session_path / "session.json").read_text())
+                self.assertIs(meta["human_ai"], True)
+                self.assertIs(meta["dual"], False)
+                self.assertTrue(pad_calls[-1]["human_ai"])
+                self.assertFalse(pad_calls[-1]["dual"])
+
+                status_code, status, _ = run_cli(
+                    ["status", "--session", session_id])
+                self.assertEqual(status_code, 0)
+                self.assertTrue(status["human_ai"])
+                self.assertFalse(status["dual"])
+
+                act_code, acted, _ = run_cli([
+                    "act", "--session", session_id, "--player", "1",
+                    "--buttons", "A", "--hold-ms", "40"])
+                self.assertEqual(act_code, 0)
+                self.assertTrue(acted["ok"])
+                self.assertEqual(fake_pad.actions[0]["player"], 1)
+
+                refused_code, refused, _ = run_cli([
+                    "act", "--session", session_id, "--player", "0",
+                    "--buttons", "A", "--hold-ms", "40"])
+                self.assertEqual(refused_code, 1)
+                self.assertFalse(refused["ok"])
+                self.assertIn("human-ai", refused["error"])
+                self.assertEqual(len(fake_pad.actions), 1)
+
+                stream_code, streamed, _ = run_cli([
+                    "stream-one", "--session", session_id, "--player", "1",
+                    "--buttons", "B", "--ttl-ms", "400"])
+                self.assertEqual(stream_code, 0)
+                self.assertTrue(streamed["ok"])
+                self.assertEqual(streamed["player"], 1)
+                self.assertEqual(streamed["ttl_ms"], 400)
+                self.assertEqual(len(fake_pad.stream_actions), 1)
+                self.assertEqual(fake_pad.stream_actions[0]["player"], 1)
+                self.assertEqual(fake_pad.stream_actions[0]["ttl_ms"], 400)
+                self.assertEqual(fake_pad.stream_actions[0]["buttons"], "B")
+
+                stop_code, stopped, _ = run_cli(
+                    ["stop", "--session", session_id])
+                self.assertEqual(stop_code, 0)
+                self.assertTrue(stopped["stopping"])
+                thread.join(timeout=5.0)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(result["code"], 0)
+                self.assertTrue(fake_pad.closed)
+                ended_code, ended, _ = run_cli(
+                    ["status", "--session", session_id])
+                self.assertEqual(ended_code, 0)
+                self.assertFalse(ended["running"])
+                self.assertTrue(ended["human_ai"])
+                self.assertFalse(ended["dual"])
 
     def test_start_perf_diag_defaults_and_optin_fixture(self):
         with tempfile.TemporaryDirectory() as raw:

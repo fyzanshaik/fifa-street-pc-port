@@ -68,14 +68,33 @@ KEEPER_CLOSE_XZ = 3.0
 KEEPER_PASS_RANGE = 80.0
 SPRINT_RT = 0.85
 MIN_INTENT_TTL_MS = 100
-MAX_INTENT_TTL_MS = 1500
+MAX_INTENT_TTL_MS = 3000
 CONTROL_GATE = 0.35
 
-VALID_MODES = ("ai-vs-ai", "ai-vs-cpu")
+VALID_MODES = ("ai-vs-ai", "ai-vs-cpu", "human-vs-ai")
 VALID_MATCH_TYPES = ("five-a-side", "custom-2min")
-VALID_AGENT_KINDS = ("predictive", "rule", "decision2", "llm", "control_showcase", "cpu")
+VALID_AGENT_KINDS = (
+    "predictive", "rule", "decision2", "llm", "control_showcase", "cpu", "human",
+)
 POLICY_KINDS = ("predictive", "rule", "decision2", "llm", "control_showcase")
 VALID_TRIGGER_MODES = ("periodic", "event", "hybrid")
+VALID_FALLBACK_MODES = ("predictive", "minimal")
+VALID_PLAN_UNTIL = ("done", "ball_released", "received", "ticks")
+VALID_PLAN_CONDITIONS = (
+    "shot_open", "lane_open", "under_pressure", "carrying", "defending", "always",
+)
+VALID_PLAN_CANCEL = ("turnover", "stoppage", "score_changed")
+MAX_PLAN_STEPS = 4
+DEFAULT_PLAN_MAX_TICKS = 6
+MAX_PLAN_STEP_TICKS = 40
+DEFAULT_PLAN_CANCEL = VALID_PLAN_CANCEL
+LLM_MAX_TOKENS = 220
+MEMORY_MAX_EVENTS = 5
+MEMORY_MAX_CHARS = 320
+PLAN_RELEASE_INTENTS = frozenset({
+    "short_pass", "through_pass", "lob_pass", "flair_pass", "give_and_go",
+    "clear", "shoot", "flair_shot",
+})
 
 DEFAULT_DECISION2_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
 DEFAULT_LLM_BASE = "https://api.deepseek.com/v1"
@@ -170,6 +189,7 @@ class AgentSpec:
     min_call_interval_s: float = 0.0
     input_usd_per_million: Optional[float] = None
     output_usd_per_million: Optional[float] = None
+    fallback_mode: str = "predictive"
 
     def validate(self) -> "AgentSpec":
         if not isinstance(self.kind, str) or self.kind not in VALID_AGENT_KINDS:
@@ -186,9 +206,11 @@ class AgentSpec:
         if not _is_num(self.temperature) or not 0.0 <= float(self.temperature) <= 2.0:
             raise ValueError("temperature must be within 0..2")
         if not _is_int(self.ttl_ms) or not MIN_INTENT_TTL_MS <= self.ttl_ms <= MAX_INTENT_TTL_MS:
-            raise ValueError("ttl_ms must be an integer within 100..1500")
+            raise ValueError("ttl_ms must be an integer within 100..3000")
         if self.trigger_mode not in VALID_TRIGGER_MODES:
             raise ValueError("trigger_mode must be one of " + ", ".join(VALID_TRIGGER_MODES))
+        if self.fallback_mode not in VALID_FALLBACK_MODES:
+            raise ValueError("fallback_mode must be one of " + ", ".join(VALID_FALLBACK_MODES))
         if not _is_num(self.artificial_latency_ms) or self.artificial_latency_ms < 0.0:
             raise ValueError("artificial_latency_ms must be non-negative and finite")
         if not _is_num(self.min_call_interval_s) or self.min_call_interval_s < 0.0:
@@ -216,6 +238,7 @@ class AgentSpec:
             "output_usd_per_million": (
                 None if self.output_usd_per_million is None else float(self.output_usd_per_million)
             ),
+            "fallback_mode": self.fallback_mode,
         }
 
     @classmethod
@@ -226,7 +249,7 @@ class AgentSpec:
             "kind", "model", "api_key_file", "api_base", "temperature",
             "ttl_ms", "trigger_mode", "artificial_latency_ms",
             "min_call_interval_s",
-            "input_usd_per_million", "output_usd_per_million",
+            "input_usd_per_million", "output_usd_per_million", "fallback_mode",
         }
         unknown = set(data) - known
         if unknown:
@@ -243,6 +266,7 @@ class AgentSpec:
             min_call_interval_s=float(data.get("min_call_interval_s", 0.0)),
             input_usd_per_million=data.get("input_usd_per_million"),
             output_usd_per_million=data.get("output_usd_per_million"),
+            fallback_mode=str(data.get("fallback_mode", "predictive")),
         )
         return spec.validate()
 
@@ -314,6 +338,7 @@ class MatchTaskSpec:
     home_agent: AgentSpec = field(default_factory=lambda: AgentSpec(kind="predictive"))
     away_agent: AgentSpec = field(default_factory=lambda: AgentSpec(kind="predictive"))
     verification: VerificationSpec = field(default_factory=VerificationSpec)
+    full_match: bool = False
 
     def validate(self) -> "MatchTaskSpec":
         if not isinstance(self.task_id, str) or not self.task_id.strip() or len(self.task_id) > 128:
@@ -323,6 +348,7 @@ class MatchTaskSpec:
         if self.match_type not in VALID_MATCH_TYPES:
             raise ValueError("match_type must be one of " + ", ".join(VALID_MATCH_TYPES))
         _validate_bool(self.identical_teams, "identical_teams")
+        _validate_bool(self.full_match, "full_match")
         if not _is_num(self.max_match_seconds) or not 5.0 <= float(self.max_match_seconds) <= 900.0:
             raise ValueError("max_match_seconds must be within 5..900")
         if not _is_num(self.hz) or not 5.0 <= float(self.hz) <= 60.0:
@@ -332,12 +358,20 @@ class MatchTaskSpec:
         self.verification.validate()
         if self.home_agent.kind == "cpu":
             raise ValueError("home_agent cannot be cpu")
-        if self.mode == "ai-vs-cpu":
-            if self.away_agent.kind != "cpu":
-                raise ValueError("ai-vs-cpu requires away_agent.kind == 'cpu'")
+        if self.mode == "human-vs-ai":
+            if self.home_agent.kind != "human":
+                raise ValueError("human-vs-ai requires home_agent.kind == 'human'")
+            if self.away_agent.kind not in POLICY_KINDS:
+                raise ValueError("human-vs-ai requires a supported non-human away_agent")
         else:
-            if self.away_agent.kind == "cpu":
-                raise ValueError("ai-vs-ai requires a non-cpu away_agent")
+            if self.home_agent.kind == "human" or self.away_agent.kind == "human":
+                raise ValueError("human agent is only allowed in human-vs-ai mode")
+            if self.mode == "ai-vs-cpu":
+                if self.away_agent.kind != "cpu":
+                    raise ValueError("ai-vs-cpu requires away_agent.kind == 'cpu'")
+            else:
+                if self.away_agent.kind == "cpu":
+                    raise ValueError("ai-vs-ai requires a non-cpu away_agent")
         return self
 
     def to_dict(self) -> Dict[str, Any]:
@@ -351,6 +385,7 @@ class MatchTaskSpec:
             "home_agent": self.home_agent.to_dict(),
             "away_agent": self.away_agent.to_dict(),
             "verification": self.verification.to_dict(),
+            "full_match": bool(self.full_match),
         }
 
     @classmethod
@@ -360,22 +395,27 @@ class MatchTaskSpec:
         known = {
             "task_id", "mode", "match_type", "identical_teams",
             "max_match_seconds", "hz", "home_agent", "away_agent", "verification",
+            "full_match",
         }
         unknown = set(data) - known
         if unknown:
             raise ValueError("unexpected task spec field(s): " + ", ".join(sorted(unknown)))
+        mode = str(data.get("mode", "ai-vs-ai"))
+        default_home = "human" if mode == "human-vs-ai" else "predictive"
+        default_away = "cpu" if mode == "ai-vs-cpu" else "predictive"
         spec = cls(
             task_id=str(data.get("task_id", "restreet-match")),
-            mode=str(data.get("mode", "ai-vs-ai")),
+            mode=mode,
             match_type=str(data.get("match_type", "five-a-side")),
             identical_teams=bool(data.get("identical_teams", True)),
             max_match_seconds=float(data.get("max_match_seconds", 240.0)),
             hz=float(data.get("hz", 20.0)),
-            home_agent=AgentSpec.from_dict(data.get("home_agent", {"kind": "predictive"})),
+            home_agent=AgentSpec.from_dict(data.get("home_agent", {"kind": default_home})),
             away_agent=AgentSpec.from_dict(
-                data.get("away_agent", {"kind": "cpu" if data.get("mode") == "ai-vs-cpu" else "predictive"})
+                data.get("away_agent", {"kind": default_away})
             ),
             verification=VerificationSpec.from_dict(data.get("verification")),
+            full_match=bool(data.get("full_match", False)),
         )
         return spec.validate()
 
@@ -641,6 +681,9 @@ INTENT_ALIASES = {
     "skill": "skill_ball_roll",
     "skill_roll": "skill_ball_roll",
     "skill_ball_roll": "skill_ball_roll",
+    "ball_roll": "skill_ball_roll",
+    "ball_roll_right": "skill_ball_roll",
+    "ball_roll_left": "skill_ball_roll",
     "roulette": "skill_roulette",
     "skill_roulette": "skill_roulette",
     "flick": "flick_up",
@@ -728,8 +771,9 @@ def _render_warmup_prompt(task: MatchTaskSpec, side: str, home_attack: str,
     )
     lines.append(
         "Tier 1 executes your chosen high-level intent locally at up to "
-        + str(round(float(task.hz), 1)) + " Hz with zero stall. You only answer "
-        "with a single compact JSON intent; never narrate or queue sequences."
+        + str(round(float(task.hz), 1)) + " Hz with zero stall. You ALWAYS "
+        "answer with one compact JSON object containing a 2-to-3 step "
+        "conditional micro-plan. Never narrate or wrap JSON in markdown fences."
     )
     lines.append("")
     lines.append("PITCH GEOMETRY (feet)")
@@ -767,26 +811,73 @@ def _render_warmup_prompt(task: MatchTaskSpec, side: str, home_attack: str,
     lines.append("")
     lines.append("DECISION CONTRACT")
     lines.append(
-        "Reply with exactly one JSON object and no prose. Required keys: "
-        "intent (one of the LEGAL_INTENTS supplied in the state), target_slot "
-        "(integer teammate slot, or null), corner (\"left\", \"center\", "
-        "\"right\", or null), skill (skill action name or null), if_closed "
-        "(alternative legal intent if the primary lane/option closes), "
-        "ttl_ms (integer 100..1500)."
+        "MANDATORY OUTPUT SCHEMA: reply with exactly one compact JSON object and "
+        "no prose or markdown fences. Always output a 2-to-3 step conditional "
+        "micro-plan with ttl_ms (" + str(MIN_INTENT_TTL_MS) + ".."
+        + str(MAX_INTENT_TTL_MS) + "), steps (2 to 3 step objects), and cancel_on:"
+    )
+    lines.append(
+        '{"ttl_ms":2200,"steps":['
+        '{"intent":"...","target_slot":3,"until":"ball_released","max_ticks":6},'
+        '{"intent":"...","if":"shot_open","corner":"top",'
+        '"else":{"intent":"short_pass","target_slot":4},'
+        '"until":"done","max_ticks":8}],'
+        '"cancel_on":["turnover","stoppage","score_changed"]}'
+    )
+    lines.append(
+        "Micro-plan step fields: legal intent, optional target_slot, corner, skill, "
+        "until (" + ", ".join(VALID_PLAN_UNTIL) + "), max_ticks (1.."
+        + str(MAX_PLAN_STEP_TICKS) + "), optional if condition ("
+        + ", ".join(VALID_PLAN_CONDITIONS) + "), and optional else single-step "
+        "fallback. cancel_on entries come from " + ", ".join(VALID_PLAN_CANCEL) + "."
+    )
+    lines.append(
+        "Offensive 2-step example: {\"ttl_ms\":2200,\"steps\":["
+        "{\"intent\":\"give_and_go\",\"target_slot\":3,"
+        "\"until\":\"ball_released\",\"max_ticks\":6},"
+        "{\"intent\":\"shoot\",\"corner\":\"top\",\"if\":\"shot_open\","
+        "\"else\":{\"intent\":\"short_pass\",\"target_slot\":4},"
+        "\"until\":\"done\",\"max_ticks\":8}],"
+        "\"cancel_on\":[\"turnover\",\"stoppage\",\"score_changed\"]}"
+    )
+    lines.append(
+        "Defensive 2-step example: {\"ttl_ms\":1800,\"steps\":["
+        "{\"intent\":\"switch_defender\",\"until\":\"done\",\"max_ticks\":3},"
+        "{\"intent\":\"jockey\",\"if\":\"under_pressure\",\"until\":\"done\","
+        "\"max_ticks\":5,\"else\":{\"intent\":\"standing_tackle\","
+        "\"until\":\"done\",\"max_ticks\":4}}],"
+        "\"cancel_on\":[\"turnover\",\"stoppage\",\"score_changed\"]}"
+    )
+    lines.append(
+        "Backward-compatible single-intent fallback (only if a micro-plan cannot "
+        "be emitted): {\"intent\":<legal_intent>,\"target_slot\":<int|null>,"
+        "\"corner\":<\"left\"|\"center\"|\"right\"|null>,"
+        "\"skill\":<skill|null>,\"if_closed\":<legal_intent>,"
+        "\"ttl_ms\":<" + str(MIN_INTENT_TTL_MS) + ".." + str(MAX_INTENT_TTL_MS) + ">}."
     )
     lines.append(
         "Choose only from LEGAL_INTENTS for the current state. Prefer safe "
         "forward passes, shooting in range, and shielding or containing under "
         "pressure. If the primary target becomes marked after you reply, Tier 1 "
-        "uses if_closed or the local reflex fallback."
-    )
-    lines.append(
-        "Example: {\"intent\":\"short_pass\",\"target_slot\":3,\"corner\":null,"
-        "\"skill\":null,\"if_closed\":\"shield\",\"ttl_ms\":450}"
+        "uses plan conditions/else branches, if_closed, or the local reflex fallback."
     )
     if extra_note:
         lines.append("Extra note: " + extra_note)
     return "\n".join(lines)
+
+
+def build_warmup_prompt(
+    task: MatchTaskSpec,
+    side: str = "home",
+    home_attack: str = "left",
+    extra_note: Optional[str] = None,
+) -> str:
+    task.validate()
+    if side not in ("home", "away"):
+        raise ValueError("side must be 'home' or 'away'")
+    if home_attack not in ("left", "right"):
+        raise ValueError("home_attack must be 'left' or 'right'")
+    return _render_warmup_prompt(task, side, home_attack, extra_note)
 
 
 def get_warmup_prompt(
@@ -1372,6 +1463,125 @@ def action_to_control(
 # ---------------------------------------------------------------------------
 
 @dataclass
+class PlanStep:
+    intent: str
+    target_slot: Optional[int] = None
+    corner: Optional[str] = None
+    skill: Optional[str] = None
+    until: str = "done"
+    max_ticks: int = DEFAULT_PLAN_MAX_TICKS
+    if_cond: Optional[str] = None
+    else_step: Optional["PlanStep"] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "intent": self.intent,
+            "target_slot": self.target_slot,
+            "corner": self.corner,
+            "skill": self.skill,
+            "until": self.until,
+            "max_ticks": int(self.max_ticks),
+        }
+        if self.if_cond is not None:
+            payload["if"] = self.if_cond
+        if self.else_step is not None:
+            payload["else"] = self.else_step.to_dict()
+        return payload
+
+
+def _normalize_target_slot(value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        key = value.strip().lower()
+        if key.startswith("slot_"):
+            key = key[len("slot_"):]
+        if key in ("", "none", "null", "best"):
+            return None
+        try:
+            value = int(key)
+        except ValueError as exc:
+            raise ValueError("invalid_target") from exc
+    if not _is_int(value) or value < 0 or value > 63:
+        raise ValueError("invalid_target")
+    return int(value)
+
+
+def _normalize_corner(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if value not in ("left", "center", "right", "top"):
+        raise ValueError("invalid_corner")
+    return "center" if value == "top" else value
+
+
+def _parse_plan_step(data: Any, *, allow_else: bool = True) -> PlanStep:
+    if not isinstance(data, dict):
+        raise ValueError("invalid_step")
+    allowed = {"intent", "target_slot", "corner", "skill", "until",
+               "max_ticks", "if", "else"}
+    if set(data) - allowed:
+        raise ValueError("unexpected_fields")
+    if "intent" not in data:
+        raise ValueError("invalid_intent")
+    intent = normalize_intent_name(data.get("intent"))
+    if intent is None:
+        raise ValueError("invalid_intent")
+    target = _normalize_target_slot(data.get("target_slot"))
+    corner = _normalize_corner(data.get("corner"))
+    skill = data.get("skill")
+    if skill is not None:
+        skill = normalize_intent_name(skill)
+        if skill is None:
+            raise ValueError("invalid_skill")
+    until = data.get("until", "done")
+    if until not in VALID_PLAN_UNTIL:
+        raise ValueError("invalid_until")
+    max_ticks = data.get("max_ticks", DEFAULT_PLAN_MAX_TICKS)
+    if not _is_int(max_ticks):
+        raise ValueError("invalid_max_ticks")
+    max_ticks = int(_clamp(int(max_ticks), 1, MAX_PLAN_STEP_TICKS))
+    if_cond = data.get("if")
+    if if_cond is not None and if_cond not in VALID_PLAN_CONDITIONS:
+        raise ValueError("invalid_condition")
+    else_step = None
+    if data.get("else") is not None:
+        if not allow_else:
+            raise ValueError("nested_else")
+        else_step = _parse_plan_step(data.get("else"), allow_else=False)
+    return PlanStep(
+        intent=intent,
+        target_slot=target,
+        corner=corner,
+        skill=skill,
+        until=until,
+        max_ticks=max_ticks,
+        if_cond=if_cond,
+        else_step=else_step,
+    )
+
+
+def _parse_plan_steps(data: Any) -> List[PlanStep]:
+    if not isinstance(data, list) or not 1 <= len(data) <= MAX_PLAN_STEPS:
+        raise ValueError("invalid_shape")
+    return [_parse_plan_step(item) for item in data]
+
+
+def _parse_cancel_on(data: Any) -> List[str]:
+    if data is None:
+        return list(DEFAULT_PLAN_CANCEL)
+    if not isinstance(data, list):
+        raise ValueError("invalid_cancel_on")
+    result: List[str] = []
+    for item in data:
+        if item not in VALID_PLAN_CANCEL:
+            raise ValueError("invalid_cancel_on")
+        if item not in result:
+            result.append(str(item))
+    return result
+
+
+@dataclass
 class ModelDecision:
     intent: str
     target_slot: Optional[int] = None
@@ -1384,9 +1594,11 @@ class ModelDecision:
     has_control: Optional[float] = None
     source: str = "llm"
     meta: Dict[str, Any] = field(default_factory=dict)
+    steps: List[PlanStep] = field(default_factory=list)
+    cancel_on: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        payload = {
             "intent": self.intent,
             "target_slot": self.target_slot,
             "corner": self.corner,
@@ -1398,6 +1610,10 @@ class ModelDecision:
             "has_control": None if self.has_control is None else round(float(self.has_control), 4),
             "source": self.source,
         }
+        if self.steps:
+            payload["steps"] = [step.to_dict() for step in self.steps]
+            payload["cancel_on"] = list(self.cancel_on)
+        return payload
 
     @classmethod
     def from_dict(cls, data: Any) -> "ModelDecision":
@@ -1412,9 +1628,7 @@ class ModelDecision:
         target = data.get("target_slot")
         if target is not None and not _is_int(target):
             raise ValueError("invalid_target")
-        corner = data.get("corner")
-        if corner is not None and corner not in ("left", "center", "right"):
-            raise ValueError("invalid_corner")
+        corner = _normalize_corner(data.get("corner"))
         skill = data.get("skill")
         if skill is not None:
             skill = normalize_intent_name(skill)
@@ -1423,6 +1637,11 @@ class ModelDecision:
         ttl = data.get("ttl_ms", 450)
         if not _is_int(ttl) or not MIN_INTENT_TTL_MS <= ttl <= MAX_INTENT_TTL_MS:
             raise ValueError("invalid_ttl")
+        steps: List[PlanStep] = []
+        cancel_on: List[str] = []
+        if "steps" in data and data.get("steps") is not None:
+            steps = _parse_plan_steps(data.get("steps"))
+            cancel_on = _parse_cancel_on(data.get("cancel_on"))
         return cls(
             intent=intent,
             target_slot=target,
@@ -1434,6 +1653,8 @@ class ModelDecision:
             risk_score=float(data.get("risk_score", 0.0) or 0.0),
             has_control=data.get("has_control"),
             source=str(data.get("source", "llm")),
+            steps=steps,
+            cancel_on=cancel_on,
         )
 
 
@@ -1555,6 +1776,28 @@ def parse_llm_content(content: Any, spec: AgentSpec) -> ModelDecision:
     data = _extract_json_object(content)
     if not isinstance(data, dict):
         raise ValueError("invalid_shape")
+    if "steps" in data:
+        allowed_plan = {"steps", "ttl_ms", "cancel_on"}
+        if set(data) - allowed_plan:
+            raise ValueError("unexpected_fields")
+        steps = _parse_plan_steps(data.get("steps"))
+        ttl = data.get("ttl_ms", spec.ttl_ms)
+        if not _is_int(ttl) or not MIN_INTENT_TTL_MS <= ttl <= MAX_INTENT_TTL_MS:
+            raise ValueError("invalid_ttl")
+        cancel_on = _parse_cancel_on(data.get("cancel_on"))
+        first = steps[0]
+        return ModelDecision(
+            intent=first.intent,
+            target_slot=first.target_slot,
+            corner=first.corner,
+            skill=first.skill,
+            if_closed="shield",
+            ttl_ms=int(ttl),
+            confidence=1.0,
+            source="llm",
+            steps=steps,
+            cancel_on=cancel_on,
+        )
     allowed = {"intent", "target_slot", "corner", "skill", "if_closed", "ttl_ms"}
     unknown = set(data) - allowed
     if unknown:
@@ -1568,24 +1811,8 @@ def parse_llm_content(content: Any, spec: AgentSpec) -> ModelDecision:
     if_closed = normalize_intent_name(data.get("if_closed"))
     if if_closed is None:
         raise ValueError("invalid_if_closed")
-    target = data.get("target_slot")
-    if isinstance(target, str):
-        key = target.strip().lower()
-        if key.startswith("slot_"):
-            key = key[len("slot_"):]
-        if key in ("", "none", "null", "best"):
-            target = None
-        else:
-            try:
-                target = int(key)
-            except ValueError as exc:
-                raise ValueError("invalid_target") from exc
-    if target is not None:
-        if not _is_int(target) or target < 0 or target > 63:
-            raise ValueError("invalid_target")
-    corner = data.get("corner")
-    if corner is not None and corner not in ("left", "center", "right"):
-        raise ValueError("invalid_corner")
+    target = _normalize_target_slot(data.get("target_slot"))
+    corner = _normalize_corner(data.get("corner"))
     skill = data.get("skill")
     if skill is not None:
         skill = normalize_intent_name(skill)
@@ -1790,6 +2017,22 @@ class Decision2Client:
                 "timed_out": False}
 
 
+def _build_llm_messages(system_prompt: str, user_prompt: str) -> Dict[str, Any]:
+    return {
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": user_prompt
+                + "\nReply with one compact JSON object: ALWAYS a 2-3 step conditional "
+                "micro-plan with \"ttl_ms\", \"steps\" and \"cancel_on\"; no markdown "
+                "fences or prose.",
+            },
+        ],
+        "max_tokens": LLM_MAX_TOKENS,
+    }
+
+
 class OpenAIChatClient:
     """OpenAI-compatible Chat Completions client over persistent keepalive HTTP(S)."""
 
@@ -1809,20 +2052,20 @@ class OpenAIChatClient:
         self.http.close()
 
     def chat(self, system_prompt: str, user_prompt: str) -> Dict[str, Any]:
-        api_key = _resolve_api_key(self.spec, ("DEEPSEEK_API_KEY", "OPENAI_API_KEY"))
+        api_key = _resolve_api_key(self.spec, ("OPENCODE_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY"))
         if not api_key:
             return {"ok": False, "timed_out": False, "error_code": "missing_api_key",
                     "error": "missing_api_key", "rtt_ms": 0.0}
+        model_name = self.spec.model or DEFAULT_LLM_MODEL
         body = {
-            "model": self.spec.model or DEFAULT_LLM_MODEL,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            "model": model_name,
             "temperature": float(self.spec.temperature),
-            "max_tokens": 160,
             "stream": False,
         }
+        body.update(_build_llm_messages(system_prompt, user_prompt))
+        endpoint_str = str(self.spec.api_base or "")
+        if "opencode.ai" in endpoint_str or "deepseek-v4" in model_name:
+            body["reasoning_effort"] = "none"
         status, data, error, rtt_ms, timed_out = self.http.post_json(
             {"Authorization": "Bearer " + api_key}, body
         )
@@ -1881,6 +2124,49 @@ def _pricing_for(spec: AgentSpec) -> Tuple[float, float]:
     in_rate = default_in if spec.input_usd_per_million is None else float(spec.input_usd_per_million)
     out_rate = default_out if spec.output_usd_per_million is None else float(spec.output_usd_per_million)
     return in_rate, out_rate
+
+
+# ---------------------------------------------------------------------------
+# Fixed-size rolling tactical memory
+# ---------------------------------------------------------------------------
+
+class TacticalMemory:
+    """Bounded ring buffer of concise match events for model prompts."""
+
+    def __init__(self, maxlen: int = MEMORY_MAX_EVENTS,
+                 max_chars: int = MEMORY_MAX_CHARS) -> None:
+        self.maxlen = int(maxlen)
+        self.max_chars = int(max_chars)
+        self.events: Deque[str] = deque(maxlen=self.maxlen)
+
+    def record(self, event: Any) -> None:
+        text = " ".join(str(event).split())
+        if not text:
+            return
+        if len(text) > 120:
+            text = text[:117] + "..."
+        self.events.append(text)
+
+    def clear(self) -> None:
+        self.events.clear()
+
+    def __len__(self) -> int:
+        return len(self.events)
+
+    def snapshot(self) -> List[str]:
+        return list(self.events)
+
+    def format(self) -> str:
+        lines = ["MEMORY:"]
+        if not self.events:
+            lines.append("- none yet")
+        else:
+            for event in self.events:
+                lines.append("- " + event)
+        text = "\n".join(lines)
+        if len(text) > self.max_chars:
+            text = text[: self.max_chars - 3].rstrip() + "..."
+        return text
 
 
 # ---------------------------------------------------------------------------
@@ -2016,6 +2302,7 @@ def build_decision2_questions(context: Dict[str, Any]) -> Dict[str, Dict[str, An
 def build_decision2_input(
     sample: Dict[str, Any], team: int, home_attack: str,
     history: Optional[Sequence[Dict[str, Any]]] = None,
+    memory: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[Dict[str, Any]], Optional[str]]:
     context = build_context_for_request(sample, team, home_attack, history=history)
     if context is None:
@@ -2049,15 +2336,17 @@ def build_decision2_input(
         + str(context.get("shot_ready")) + " score=" + str(context["score"].get("us"))
         + "-" + str(context["score"].get("opp")) + " clock=" + str(context.get("clock")),
     ]
+    memory_block = memory if memory is not None else TacticalMemory().format()
     input_text = ascii_pitch + "\n" + "\n".join(
         "F" + str(index + 1) + " " + line for index, line in enumerate(footer)
-    )
+    ) + "\n" + memory_block
     return input_text, context, None
 
 
 def build_llm_user_prompt(
     sample: Dict[str, Any], team: int, home_attack: str,
     history: Optional[Sequence[Dict[str, Any]]] = None,
+    memory: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[Dict[str, Any]], Optional[str]]:
     context = build_context_for_request(sample, team, home_attack, history=history)
     if context is None:
@@ -2068,15 +2357,25 @@ def build_llm_user_prompt(
         return None, None, "format_failed"
     legal = legal_intents_for_context(context)
     pass_slots = [int(s) for s in (context.get("pass_candidates") or [])]
+    memory_block = memory if memory is not None else TacticalMemory().format()
     prompt = (
         body + "\n"
         + "LEGAL_INTENTS: " + ",".join(legal) + " | PASS_TARGETS: "
         + (",".join(str(s) for s in pass_slots) if pass_slots else "none") + "\n"
-        + "Reply with one compact JSON object exactly: "
-        '{"intent":<legal_intent>,"target_slot":<int|null>,'
-        '"corner":<"left"|"center"|"right"|null>,"skill":<skill|null>,'
-        '"if_closed":<legal_intent>,"ttl_ms":<' + str(MIN_INTENT_TTL_MS) + ".."
-        + str(MAX_INTENT_TTL_MS) + ">}"
+        + memory_block + "\n"
+        + "Reply with one compact JSON object and no markdown fences. ALWAYS output "
+        + "a 2-to-3 step conditional micro-plan: "
+        + '{"ttl_ms":2200,"steps":['
+        + '{"intent":<legal_intent>,"target_slot":<int|null>,'
+        + '"until":"ball_released","max_ticks":6},'
+        + '{"intent":<legal_intent>,"if":"shot_open","corner":"top",'
+        + '"else":{"intent":<legal_intent>,"target_slot":<int|null>},'
+        + '"until":"done","max_ticks":8}],'
+        + '"cancel_on":["turnover","stoppage","score_changed"]} '
+        + "using only LEGAL_INTENTS and PASS_TARGETS from this state. "
+        + "Single-intent fallback only if a plan is impossible: "
+        + '{"intent":<legal_intent>,"if_closed":<legal_intent>,'
+        + '"ttl_ms":<' + str(MIN_INTENT_TTL_MS) + ".." + str(MAX_INTENT_TTL_MS) + ">}."
     )
     return prompt, context, None
 
@@ -2302,6 +2601,7 @@ class Tier2Request:
     history: List[Dict[str, Any]]
     home_attack: str
     legal_intents: Tuple[str, ...]
+    memory: str = ""
 
 
 @dataclass
@@ -2322,6 +2622,26 @@ class ActiveIntent:
     source: str
     if_closed_used: bool = False
     fallback_reason: Optional[str] = None
+
+
+@dataclass
+class ActivePlan:
+    request_id: int
+    seq: Any
+    actor: int
+    score: Tuple[int, int]
+    possession_bucket: str
+    steps: List[PlanStep]
+    cancel_on: Tuple[str, ...]
+    ttl_ms: int
+    accepted_mono: float
+    expires_mono: float
+    source: str
+    step_idx: int = 0
+    step_ticks: int = 0
+    step_released: bool = False
+    step_branch_taken: bool = False
+    step_saw_carrying: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -2445,14 +2765,24 @@ class TwoTierAgent:
         self.home_attack = home_attack
         self.flip_z = bool(flip_z)
         if task is None:
-            task = MatchTaskSpec(
-                mode="ai-vs-cpu" if self.kind == "cpu" else "ai-vs-ai",
-                home_agent=self.spec if team == 0 else AgentSpec(kind="predictive"),
-                away_agent=self.spec if team == 1 else AgentSpec(kind="predictive"),
-            )
-            if team == 1 and self.kind == "cpu":
-                task.mode = "ai-vs-cpu"
-                task.away_agent = self.spec
+            if self.kind == "cpu":
+                task = MatchTaskSpec(
+                    mode="ai-vs-cpu",
+                    home_agent=AgentSpec(kind="predictive"),
+                    away_agent=self.spec,
+                )
+            elif self.kind == "human":
+                task = MatchTaskSpec(
+                    mode="human-vs-ai",
+                    home_agent=self.spec if team == 0 else AgentSpec(kind="human"),
+                    away_agent=self.spec if team == 1 else AgentSpec(kind="predictive"),
+                )
+            else:
+                task = MatchTaskSpec(
+                    mode="ai-vs-ai",
+                    home_agent=self.spec if team == 0 else AgentSpec(kind="predictive"),
+                    away_agent=self.spec if team == 1 else AgentSpec(kind="predictive"),
+                )
             task.validate()
         self.task = task
         self._predictive = pc.PredictiveController()
@@ -2476,6 +2806,13 @@ class TwoTierAgent:
         self._next_request_id = 1
         self._request_meta: Dict[int, Tier2Request] = {}
         self._active_intent: Optional[ActiveIntent] = None
+        self._active_plan: Optional[ActivePlan] = None
+        self.memory = TacticalMemory(maxlen=MEMORY_MAX_EVENTS, max_chars=MEMORY_MAX_CHARS)
+        self._mem_attempted: Optional[int] = None
+        self._mem_completed: Optional[int] = None
+        self._mem_score: Optional[Tuple[int, int]] = None
+        self._mem_bucket: Optional[str] = None
+        self._mem_last_primitive: Optional[str] = None
         self._last_tier2_send: Optional[float] = None
         self._last_tier2_attempt: Optional[float] = None
         self._last_trigger_key: Any = None
@@ -2507,6 +2844,10 @@ class TwoTierAgent:
         self.tier2_output_tokens = 0
         self.tier2_cost_usd = 0.0
         self.tier1_fallback_ticks = 0
+        self.tier1_model_ticks = 0
+        self.tier2_plans_accepted = 0
+        self.tier2_plan_steps_executed = 0
+        self.tier2_plan_branches_taken = 0
         self.tier2_active_invalidations = 0
         self.tier2_invalidation_reasons: Counter = Counter()
         self._last_worker_metrics: Dict[str, int] = {
@@ -2625,6 +2966,7 @@ class TwoTierAgent:
         input_text, context, error = build_decision2_input(
             request.sample, request.team, request.home_attack,
             history=request.history,
+            memory=request.memory or self.memory.format(),
         )
         if error is not None or input_text is None or context is None:
             return {
@@ -2677,6 +3019,7 @@ class TwoTierAgent:
         user_prompt, _context, error = build_llm_user_prompt(
             request.sample, request.team, request.home_attack,
             history=request.history,
+            memory=request.memory or self.memory.format(),
         )
         if error is not None or user_prompt is None:
             return {
@@ -2741,9 +3084,20 @@ class TwoTierAgent:
             },
         }
 
+    def _minimal_fallback_action(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        px, _py, pz = state["active_pos"]
+        bx, _by, bz = state["ball"]
+        lx, ly = _stick_to(px, pz, bx, bz, self.flip_z)
+        return normalize_action({
+            "lx": lx, "ly": ly, "rx": 0.0, "ry": 0.0,
+            "lt": 0.0, "rt": 0.45, "buttons": "",
+        })
+
     def _reflex_action(self, sample: Dict[str, Any], state: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], str]:
-        if state is None or self.kind in ("cpu", "control_showcase"):
+        if state is None or self.kind in ("cpu", "human", "control_showcase"):
             return neutral_action(), "hold"
+        if self.spec.fallback_mode == "minimal":
+            return self._minimal_fallback_action(state), "movement"
         step = self.tick_index
         if self.kind == "rule":
             try:
@@ -2789,6 +3143,202 @@ class TwoTierAgent:
             self._active_intent = None
             self.tier2_active_invalidations += 1
             self.tier2_invalidation_reasons[reason] += 1
+
+    def _invalidate_active_plan(self, reason: str) -> None:
+        if self._active_plan is not None:
+            plan = self._active_plan
+            self._active_plan = None
+            self.tier2_active_invalidations += 1
+            self.tier2_invalidation_reasons[reason] += 1
+            self.memory.record(
+                "plan cancel " + str(reason) + " @" + str(plan.step_idx + 1)
+                + "/" + str(len(plan.steps))
+            )
+
+    def _validate_active_plan(
+        self, plan: ActivePlan, state: Optional[Dict[str, Any]], now: float
+    ) -> Optional[str]:
+        if now > plan.expires_mono:
+            return "expired"
+        if state is None:
+            return "stoppage" if "stoppage" in plan.cancel_on else "stale_telemetry"
+        if state["score"] != plan.score:
+            return "score_changed"
+        if state["possession_bucket"] != plan.possession_bucket and "turnover" in plan.cancel_on:
+            return "turnover"
+        return None
+
+    def _plan_condition_met(
+        self, condition: Optional[str], step: PlanStep, state: Dict[str, Any]
+    ) -> bool:
+        if condition is None or condition == "always":
+            return True
+        if condition == "shot_open":
+            return bool(state["shot_ready"] and state["goal_dist"] <= SHOT_RANGE)
+        if condition == "lane_open":
+            if step.target_slot is not None:
+                resolved, _pos = _resolve_pass_target(
+                    state, int(step.target_slot), bool(state["keeper_pose"])
+                )
+                return resolved is not None
+            return bool(state["open_targets"] or state["pass_slots"])
+        if condition == "under_pressure":
+            return bool(state["nearest_def_dist"] <= DEFENDER_PRESSURE)
+        if condition == "carrying":
+            return bool(state["carrying"] or state["keeper_pose"])
+        if condition == "defending":
+            return bool(state["defending_close"] or state["possession_bucket"] == "defense")
+        return False
+
+    def _try_execute_plan_step(
+        self, step: PlanStep, state: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        if not _classify_quick_state_legal(step.intent, state):
+            return None
+        if step.intent in ("short_pass", "through_pass", "lob_pass", "flair_pass", "give_and_go"):
+            if step.target_slot is not None:
+                resolved, _pos = _resolve_pass_target(
+                    state, int(step.target_slot), bool(state["keeper_pose"])
+                )
+                if resolved is None:
+                    return None
+        action = action_to_control(
+            step.intent, state, self.home_attack, self.flip_z,
+            target_slot=step.target_slot, corner=step.corner,
+            skill=step.skill, step_index=self.tick_index,
+        )
+        try:
+            return normalize_action(action)
+        except ValueError:
+            return None
+
+    def _advance_plan_step(self, plan: ActivePlan) -> None:
+        self.tier2_plan_steps_executed += 1
+        plan.step_idx += 1
+        plan.step_ticks = 0
+        plan.step_released = False
+        plan.step_branch_taken = False
+        plan.step_saw_carrying = False
+        if plan.step_idx >= len(plan.steps):
+            if self._active_plan is plan:
+                self._active_plan = None
+            self.memory.record("plan done " + str(len(plan.steps)) + " steps")
+
+    def _execute_active_plan(
+        self, state: Dict[str, Any], now: float
+    ) -> Optional[Tuple[Dict[str, Any], str, str, bool]]:
+        plan = self._active_plan
+        if plan is None:
+            return None
+        reason = self._validate_active_plan(plan, state, now)
+        if reason is not None:
+            self._invalidate_active_plan(reason)
+            return None
+        guard = 0
+        while plan is not None and self._active_plan is plan and guard < MAX_PLAN_STEPS + 2:
+            guard += 1
+            if plan.step_idx >= len(plan.steps):
+                self._advance_plan_step(plan)
+                return None
+            step = plan.steps[plan.step_idx]
+            if step.until == "received" and plan.step_released:
+                if state["carrying"] or state["team_ball_dist"] <= NEAR_BALL:
+                    self._advance_plan_step(plan)
+                    continue
+                return None
+            effective = step
+            branch_taken = False
+            if step.if_cond is not None and not self._plan_condition_met(
+                step.if_cond, step, state
+            ):
+                if step.else_step is None:
+                    return None
+                effective = step.else_step
+                branch_taken = True
+            action = self._try_execute_plan_step(effective, state)
+            if action is None:
+                return None
+            if state["carrying"]:
+                plan.step_saw_carrying = True
+            was_carrying = plan.step_saw_carrying
+            plan.step_ticks += 1
+            if branch_taken and not plan.step_branch_taken:
+                plan.step_branch_taken = True
+                self.tier2_plan_branches_taken += 1
+            fired = effective.intent in PLAN_RELEASE_INTENTS
+            left_carrier = bool(was_carrying and not state["carrying"])
+            released = fired or left_carrier
+            advance = False
+            if step.until == "ball_released":
+                advance = released
+            elif step.until == "received":
+                if released:
+                    plan.step_released = True
+                if plan.step_ticks >= step.max_ticks:
+                    advance = True
+            else:
+                if plan.step_ticks >= step.max_ticks:
+                    advance = True
+            if advance:
+                self._advance_plan_step(plan)
+            return action, effective.intent, "tier2_" + plan.source, True
+        return None
+
+    def _update_memory(
+        self, sample: Dict[str, Any], state: Optional[Dict[str, Any]],
+        result: Dict[str, Any],
+    ) -> None:
+        if not isinstance(sample, dict):
+            return
+
+        def _pair(value: Any) -> Optional[Tuple[int, int]]:
+            if isinstance(value, (list, tuple)) and len(value) >= 2:
+                try:
+                    return int(value[0]), int(value[1])
+                except (TypeError, ValueError):
+                    return None
+            return None
+
+        attempted = _pair(sample.get("attempted"))
+        if attempted is not None:
+            value = attempted[self.team]
+            if self._mem_attempted is not None and value > self._mem_attempted:
+                delta = value - self._mem_attempted
+                self.memory.record("pass tried +" + str(delta))
+            self._mem_attempted = value
+        completed = _pair(sample.get("completed"))
+        if completed is not None:
+            value = completed[self.team]
+            if self._mem_completed is not None and value > self._mem_completed:
+                delta = value - self._mem_completed
+                self.memory.record("pass complete +" + str(delta))
+            self._mem_completed = value
+        score = _pair(sample.get("score"))
+        if score is not None:
+            if self._mem_score is not None and score != self._mem_score:
+                if score[self.team] > self._mem_score[self.team]:
+                    self.memory.record(
+                        "goal scored " + str(score[0]) + "-" + str(score[1])
+                    )
+                if score[1 - self.team] > self._mem_score[1 - self.team]:
+                    self.memory.record(
+                        "goal conceded " + str(score[0]) + "-" + str(score[1])
+                    )
+            self._mem_score = score
+        if state is not None:
+            bucket = state["possession_bucket"]
+            if self._mem_bucket is not None and bucket != self._mem_bucket:
+                if self._mem_bucket == "offense":
+                    self.memory.record("turnover lost")
+                elif bucket == "offense":
+                    self.memory.record("turnover won")
+            self._mem_bucket = bucket
+        primitive = str(result.get("primitive") or "")
+        if primitive in ("shoot", "flair_shot") and self._mem_last_primitive not in (
+            "shoot", "flair_shot"
+        ):
+            self.memory.record("shot fired " + primitive)
+        self._mem_last_primitive = primitive
 
     def _validate_active_intent(
         self, intent: ActiveIntent, state: Optional[Dict[str, Any]], now: float
@@ -2974,16 +3524,22 @@ class TwoTierAgent:
             reject_reason = str(exc) or "invalid_response"
             decision = None
         if reject_reason is None and decision is not None:
-            if decision.intent not in legal_intents_fast(state):
+            effective_intent = decision.intent
+            if decision.steps and decision.steps[0].if_cond is not None:
+                first_step = decision.steps[0]
+                if not self._plan_condition_met(first_step.if_cond, first_step, state):
+                    if first_step.else_step is not None:
+                        effective_intent = first_step.else_step.intent
+            if effective_intent not in legal_intents_fast(state):
                 reject_reason = "illegal_intent"
-            elif (decision.intent in (
+            elif (effective_intent in (
                 "short_pass", "through_pass", "lob_pass", "flair_pass", "give_and_go",
                 "carry", "sprint", "shield", "street_control", "flick_up",
                 "skill_ball_roll", "skill_roulette", "movement",
             ) and not (state["carrying"] or state["keeper_pose"])):  # type: ignore[index]
                 reject_reason = "turnover"
             elif (decision.has_control is not None and decision.has_control < CONTROL_GATE
-                  and decision.intent in (
+                  and effective_intent in (
                       "short_pass", "through_pass", "lob_pass", "flair_pass",
                       "give_and_go", "shoot", "flair_shot", "carry", "sprint",
                       "shield", "street_control",
@@ -2998,24 +3554,50 @@ class TwoTierAgent:
             return
         decision.source = self.kind
         ttl_ms = max(MIN_INTENT_TTL_MS, min(MAX_INTENT_TTL_MS, decision.ttl_ms))
-        expires_mono = min(request.deadline_mono, now + ttl_ms / 1000.0)
-        self._active_intent = ActiveIntent(
-            request_id=request.request_id,
-            seq=request.seq,
-            actor=request.actor,
-            score=request.score,
-            possession_bucket=request.possession_bucket,
-            intent=decision.intent,
-            target_slot=decision.target_slot,
-            corner=decision.corner,
-            skill=decision.skill,
-            if_closed=decision.if_closed,
-            ttl_ms=ttl_ms,
-            accepted_mono=now,
-            expires_mono=expires_mono,
-            source=self.kind,
-        )
+        if decision.steps:
+            expires_mono = now + ttl_ms / 1000.0
+            self._active_plan = ActivePlan(
+                request_id=request.request_id,
+                seq=request.seq,
+                actor=request.actor,
+                score=request.score,
+                possession_bucket=request.possession_bucket,
+                steps=list(decision.steps),
+                cancel_on=tuple(decision.cancel_on or DEFAULT_PLAN_CANCEL),
+                ttl_ms=ttl_ms,
+                accepted_mono=now,
+                expires_mono=expires_mono,
+                source=self.kind,
+            )
+            self._active_intent = None
+            self.tier2_plans_accepted += 1
+        else:
+            expires_mono = min(request.deadline_mono, now + ttl_ms / 1000.0)
+            self._active_intent = ActiveIntent(
+                request_id=request.request_id,
+                seq=request.seq,
+                actor=request.actor,
+                score=request.score,
+                possession_bucket=request.possession_bucket,
+                intent=decision.intent,
+                target_slot=decision.target_slot,
+                corner=decision.corner,
+                skill=decision.skill,
+                if_closed=decision.if_closed,
+                ttl_ms=ttl_ms,
+                accepted_mono=now,
+                expires_mono=expires_mono,
+                source=self.kind,
+            )
+            self._active_plan = None
         self.tier2_accepted += 1
+
+    def _has_active_tier2(self, now: float) -> bool:
+        if self._active_plan is not None and now <= self._active_plan.expires_mono:
+            return True
+        if self._active_intent is not None and now <= self._active_intent.expires_mono:
+            return True
+        return False
 
     def _maybe_request_tier2(
         self, sample: Dict[str, Any], state: Dict[str, Any], now: float
@@ -3043,13 +3625,13 @@ class TwoTierAgent:
         elif mode == "event":
             if trigger_key != self._last_trigger_key:
                 due, trigger = True, "event_change"
-            elif self._active_intent is None or now > self._active_intent.expires_mono:
+            elif not self._has_active_tier2(now):
                 if self._last_tier2_attempt is None or now - self._last_tier2_attempt >= 0.15:
                     due, trigger = True, "no_active_intent"
         else:  # hybrid
             if trigger_key != self._last_trigger_key:
                 due, trigger = True, "event_change"
-            elif self._active_intent is None or now > self._active_intent.expires_mono:
+            elif not self._has_active_tier2(now):
                 due, trigger = True, "no_active_intent"
             elif (now - self._last_tier2_send) >= period_s * 1.5:
                 due, trigger = True, "periodic_refresh"
@@ -3096,6 +3678,7 @@ class TwoTierAgent:
             history=list(self._history),
             home_attack=self.home_attack,
             legal_intents=tuple(legal_intents_fast(state)),
+            memory=self.memory.format(),
         )
         self._next_request_id += 1
         self._request_meta[request.request_id] = request
@@ -3120,7 +3703,7 @@ class TwoTierAgent:
         if not self.warmup_info.get("built"):
             self.warm_up(self.home_attack)
         now = time.monotonic() if now_mono is None else float(now_mono)
-        state, _reason = quick_state(sample, self.team, self.home_attack)
+        state, reason = quick_state(sample, self.team, self.home_attack)
         self.tick_index += 1
         if state is not None and isinstance(sample, dict):
             mono_ns = state.get("monotonic_ns")
@@ -3140,6 +3723,11 @@ class TwoTierAgent:
                 self._consume_tier2_result(polled, state, now)
 
         if state is None:
+            if self._active_plan is not None:
+                if now > self._active_plan.expires_mono:
+                    self._invalidate_active_plan("expired")
+                elif "stoppage" in self._active_plan.cancel_on:
+                    self._invalidate_active_plan("stoppage")
             result = self._neutral_result(None)
         elif self.kind == "control_showcase":
             action, primitive = self._showcase_action(state)
@@ -3151,10 +3739,18 @@ class TwoTierAgent:
             }
         elif self.kind == "cpu":
             result = self._neutral_result(state, source="cpu")
+        elif self.kind == "human":
+            result = self._neutral_result(state, source="human")
         else:
-            action, primitive, source, intent_active = self._execute_active_or_reflex(
-                reflex_action, reflex_primitive, state, now
-            )
+            plan_result = self._execute_active_plan(state, now)
+            if plan_result is not None:
+                action, primitive, source, intent_active = plan_result
+            else:
+                action, primitive, source, intent_active = self._execute_active_or_reflex(
+                    reflex_action, reflex_primitive, state, now
+                )
+            if intent_active:
+                self.tier1_model_ticks += 1
             result = {
                 "action": action,
                 "primitive": primitive,
@@ -3177,6 +3773,7 @@ class TwoTierAgent:
         if primitive != self._last_primitive:
             self.primitives_fired[primitive] += 1
             self._last_primitive = primitive
+        self._update_memory(sample, state, result)
         step_ms = (time.perf_counter() - step_started) * 1000.0
         self.tier1_ms.append(step_ms)
         result["tier1_reflex_ms"] = round(reflex_elapsed_ms, 4)
@@ -3205,14 +3802,22 @@ class TwoTierAgent:
         completion_dropped = metrics["completion_dropped"]
         accept_rate = (self.tier2_accepted / responses) if responses > 0 else 0.0
         stale_rate = (self.tier2_stale_dropped / responses) if responses > 0 else 0.0
+        total_ticks = len(self.tier1_ms)
+        model_pct = (
+            round(100.0 * self.tier1_model_ticks / total_ticks, 2)
+            if total_ticks > 0 else 0.0
+        )
         return {
             "team": self.team,
             "side": self.side,
             "kind": self.kind,
+            "fallback_mode": self.spec.fallback_mode,
             "warmup": dict(self.warmup_info),
             "tier1": {
-                "ticks": len(self.tier1_ms),
+                "ticks": total_ticks,
                 "fallback_ticks": self.tier1_fallback_ticks,
+                "model_controlled_ticks": self.tier1_model_ticks,
+                "model_controlled_pct": model_pct,
                 "step_p50_ms": step_p50,
                 "step_p95_ms": step_p95,
                 "step_max_ms": step_max,
@@ -3234,6 +3839,9 @@ class TwoTierAgent:
                 "stale_dropped": int(self.tier2_stale_dropped),
                 "stale_drop_rate": round(stale_rate, 4),
                 "if_closed_used": int(self.tier2_if_closed),
+                "plans_accepted": int(self.tier2_plans_accepted),
+                "plan_steps_executed": int(self.tier2_plan_steps_executed),
+                "plan_branches_taken": int(self.tier2_plan_branches_taken),
                 "drop_reasons": dict(sorted(self.tier2_drop_reasons.items())),
                 "rtt_p50_ms": round(self.rtt_p50_ms, 3),
                 "rtt_p95_ms": round(self.rtt_p95_ms, 3),
@@ -3387,4 +3995,5 @@ __all__ = [
     "infer_home_attack_from_kickoff", "is_kickoff_formation",
     "load_restreet_daemon", "provision_match_task", "ProvisioningUnavailable",
     "SHOWCASE_STEPS", "REQUIRED_PRIMITIVES", "STREAM_TTL_MS",
+    "TacticalMemory", "PlanStep", "build_warmup_prompt", "_build_llm_messages",
 ]

@@ -51,6 +51,8 @@ def build_parser():
                        help="enable guest pitch telemetry in the session directory")
     start.add_argument("--dual", action="store_true", default=False,
                        help="enable both virtual pads (ai-ai) instead of agent-cpu")
+    start.add_argument("--human-ai", action="store_true", default=False,
+                       help="bridge only virtual pad 1 (human-ai); player 0 stays on local input")
 
     pitch_read = subparsers.add_parser("pitch", help="read one fresh pitch telemetry sample")
     pitch_read.add_argument("--session", required=True)
@@ -99,6 +101,20 @@ def build_parser():
                              help='JSON action object for player 1')
     stream_pair.add_argument("--ttl-ms", type=int, default=S.DEFAULT_TTL_MS)
 
+    stream_one = subparsers.add_parser(
+        "stream-one",
+        help="send a lease-refreshed state for one bridged virtual pad")
+    stream_one.add_argument("--session", required=True)
+    stream_one.add_argument("--player", type=int, choices=(0, 1), default=1)
+    stream_one.add_argument("--buttons", default="")
+    stream_one.add_argument("--lx", type=float, default=0.0)
+    stream_one.add_argument("--ly", type=float, default=0.0)
+    stream_one.add_argument("--rx", type=float, default=0.0)
+    stream_one.add_argument("--ry", type=float, default=0.0)
+    stream_one.add_argument("--lt", type=float, default=0.0)
+    stream_one.add_argument("--rt", type=float, default=0.0)
+    stream_one.add_argument("--ttl-ms", type=int, default=S.DEFAULT_TTL_MS)
+
     release = subparsers.add_parser(
         "release", help="release virtual pads to neutral")
     release.add_argument("--session", required=True)
@@ -114,7 +130,8 @@ def build_parser():
 def command_start(args):
     return S.start_session(args.seconds, app=args.app, preset=args.preset,
                            telemetry=args.telemetry, perf_diag=args.perf_diag,
-                           dual=args.dual, sync_timing=args.sync_timing,
+                           dual=args.dual, human_ai=args.human_ai,
+                           sync_timing=args.sync_timing,
                            spin_sleep=args.spin_sleep,
                            readback_resolve=args.readback_resolve)
 
@@ -190,7 +207,10 @@ def command_act(args):
         "rt": args.rt,
     })
     _, meta, socket_path = S.control_socket_path(session_id)
-    if player != 0 and meta.get("dual") is not True:
+    if meta.get("human_ai") is True:
+        if player != 1:
+            raise S.SessionError("human-ai sessions only allow player 1")
+    elif player != 0 and meta.get("dual") is not True:
         raise S.SessionError("player 1 requires a dual session")
     S.require_live_metadata(meta, hold_ms=fields["hold_ms"])
     timeout = max(5.0, fields["hold_ms"] / 1000.0 + 10.0)
@@ -247,6 +267,35 @@ def command_stream_pair(args):
     return 0 if response.get("ok") is True else 1
 
 
+def command_stream_one(args):
+    session_id = S.validate_session_id(args.session)
+    player = S.validate_player(args.player)
+    ttl_ms = S.validate_ttl_ms(args.ttl_ms)
+    fields = S.normalize_action_fields({
+        "buttons": args.buttons,
+        "lx": args.lx,
+        "ly": args.ly,
+        "rx": args.rx,
+        "ry": args.ry,
+        "lt": args.lt,
+        "rt": args.rt,
+    })
+    _, meta, socket_path = S.control_socket_path(session_id)
+    if meta.get("human_ai") is True:
+        if player != 1:
+            raise S.SessionError("human-ai sessions only allow player 1")
+    elif player != 0 and meta.get("dual") is not True:
+        raise S.SessionError("player 1 requires a dual session")
+    S.require_live_metadata(meta, hold_ms=ttl_ms)
+    timeout = max(5.0, ttl_ms / 1000.0 + 10.0)
+    response = S.send_control_request(
+        socket_path,
+        {"cmd": "stream_one", "player": player, "ttl_ms": ttl_ms, **fields},
+        timeout=timeout)
+    emit(response)
+    return 0 if response.get("ok") is True else 1
+
+
 def command_release(args):
     session_id = S.validate_session_id(args.session)
     _, meta, socket_path = S.control_socket_path(session_id)
@@ -280,6 +329,7 @@ def _ended_status(session_id, meta, result):
         "preset": meta.get("preset"),
         "seconds": meta.get("seconds"),
         "dual": meta.get("dual") is True,
+        "human_ai": meta.get("human_ai") is True,
         "exit_code": result.get("exit_code") if isinstance(result, dict) else None,
         "forced_stop": result.get("forced_stop") if isinstance(result, dict) else None,
         "stop_reason": result.get("stop_reason") if isinstance(result, dict) else None,
@@ -329,6 +379,7 @@ def main(argv=None):
         "act": command_act,
         "pair": command_pair,
         "stream-pair": command_stream_pair,
+        "stream-one": command_stream_one,
         "release": command_release,
         "stop": command_stop,
         "status": command_status,

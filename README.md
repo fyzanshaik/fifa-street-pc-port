@@ -288,16 +288,28 @@ python3 scripts/restreet-bench-suite.py \
 Ready-to-run task specs in `tasks/`:
 - `tasks/ai-vs-ai-decision2-vs-predictive.json` & `tasks/ai-vs-ai-predictive-vs-decision2.json` (paired side-swapped mirror)
 - `tasks/ai-vs-ai-decision2-vs-decision2.json` (live Decision-2 mirror duel)
-- `tasks/ai-vs-ai-decision2-vs-deepseek.json` & `tasks/ai-vs-ai-deepseek-vs-deepseek.json` (Decision Model & DeepSeek LLM duels)
+- `tasks/ai-vs-ai-opencode-deepseek-vs-deepseek.json` & `tasks/ai-vs-ai-decision2-vs-opencode-deepseek.json` (batched micro-plan DeepSeek V4.1 Flash Fast via OpenCode Inference API)
+- `tasks/ai-vs-ai-deepseek-minimal-vs-predictive.json` (`fallback_mode="minimal"` motor-only fallback to isolate pure model IQ)
+- `tasks/human-vs-decision2.json` & `tasks/human-vs-deepseek.json` (**Human vs AI** via `--human-ai`: Pad 0 stays on your Mac keyboard/gamepad, Pad 1 driven by live AI)
 - `tasks/ai-vs-ai-controls-showcase.json` (24-action football control regression test)
 - `tasks/ai-vs-cpu-decision2.json` (AI-vs-CPU benchmark)
 
-Early paired side-swapped `N=2` live result (`Chicago Fire` vs `Chicago Fire`,
-[sanitized evidence](LOG/evidence/20261219-harbor-paired-decision2-vs-predictive.json)):
-`2/2 PASS (10/10 checks)`, `gemini-decision-2` led **2–1** on aggregate goals
-and **81.5% vs 68.8%** pass completion at **`$0.013` per match** (~33.8 FPS,
-`54.6 ms` p50 / `60.3 ms` max decision gap). Larger paired sets (`N >= 10`) are
-required for statistical significance.
+Watch live 2D pitch telemetry, dual animated Xbox 360 virtual controllers, and
+real-time `TIER-2 AI` vs `REFLEX` decision calls side-by-side in any browser
+(auto-follows active sessions, zero overhead on the game):
+
+```sh
+python3 scripts/restreet-live-hud.py --port 8765
+# Open http://127.0.0.1:8765
+```
+
+Verified live zero-touch Harbor runs (`6/6 PASS`, `0` setup retries; see
+[paired evidence](LOG/evidence/20261219-harbor-paired-decision2-vs-predictive.json)
+and [model-duel evidence](LOG/evidence/20261219-harbor-deepseek-and-microplans.json)):
+- `gemini-decision-2` vs `predictive` (`N=2` paired): **2–1** aggregate goals, **81.5% vs 68.8%** passes, `$0.013`/match.
+- `gemini-decision-2` vs `gemini-decision-2`: **0–1**, `$0.015` combined, 34.33 FPS.
+- `DeepSeek V4.1 Flash Fast` vs `DeepSeek V4.1 Flash Fast` (OpenCode Inference, `reasoning_effort="none"`): **2–1**, 110/110 HTTP 200, 691 ms RTT p50.
+- `gemini-decision-2` vs `DeepSeek` batched micro-plans: **1–2** (`26/26` accepted batched plans, `33` steps executed, `15` conditional `else` branch rescues). Larger paired sets (`N >= 10`) remain needed for statistical significance.
 
 ## Play from a shell or agent
 

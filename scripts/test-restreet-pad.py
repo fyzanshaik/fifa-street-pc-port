@@ -1824,6 +1824,194 @@ class PadTests(unittest.TestCase):
         finally:
             pad.close()
 
+    def test_human_ai_constructor_requires_slot0_rejected_and_slot1_bridged(self):
+        bridge = self.make_bridge(slot1_status=0)
+        with self.assertRaisesRegex(
+            ValueError, "dual and human_ai are mutually exclusive"
+        ):
+            pad_module.Pad(self.socket_path, dual=True, human_ai=True)
+        self.assertEqual(bridge.connection_count, 0)
+        bridge.stop()
+
+        # Slot 0 bridged (status 0) fails: human-ai must prove slot 0 is rejected.
+        bridge = self.make_bridge(slot0_status=0, slot1_status=0)
+        with self.assertRaisesRegex(RuntimeError, "human-ai|slot 0"):
+            pad_module.Pad(self.socket_path, human_ai=True)
+        self.assertTrue(
+            self.wait_for(lambda: bridge.closed_connections >= 1)
+        )
+        self.assertEqual(bridge.snapshot_requests()[0]["player"], 0)
+        bridge.stop()
+
+        # Slot 1 must be bridged (status 0), otherwise constructor fails.
+        bridge = self.make_bridge(
+            slot0_status=STATUS_PLAYER_NOT_BRIDGED,
+            slot1_status=STATUS_PLAYER_NOT_BRIDGED,
+        )
+        with self.assertRaisesRegex(RuntimeError, "slot 1"):
+            pad_module.Pad(self.socket_path, human_ai=True)
+        self.assertTrue(
+            self.wait_for(lambda: bridge.closed_connections >= 1)
+        )
+        bridge.stop()
+
+        bridge = self.make_bridge(
+            slot0_status=STATUS_PLAYER_NOT_BRIDGED, slot1_status=0
+        )
+        pad = pad_module.Pad(self.socket_path, human_ai=True)
+        try:
+            self.assertTrue(pad._slot_0_rejected)
+            self.assertFalse(pad._slot_1_rejected)
+            self.assertEqual(bridge.connection_count, 1)
+            before = len(bridge.snapshot_requests())
+            refused = pad.act(buttons="A", hold_ms=40, player=0)
+            self.assertFalse(refused["ok"])
+            self.assertEqual(refused["stage"], "validation")
+            self.assertIn("player 0", refused["error"])
+            self.assert_json_result(refused)
+            self.assertEqual(len(bridge.snapshot_requests()), before)
+            allowed = pad.act(buttons="A", hold_ms=40, player=1)
+            self.assertTrue(allowed["ok"], allowed.get("error"))
+            self.assertEqual(allowed["player"], 1)
+            self.assertTrue(allowed["driver_read"]["press"])
+            self.assertTrue(allowed["driver_read"]["release"])
+            states = self.state_requests(bridge)
+            self.assertEqual({state["player"] for state in states}, {1})
+            self.assertEqual(
+                [state["buttons"] for state in states], [0x1000, 0]
+            )
+            self.assertFalse(
+                any(
+                    state["player"] == 0
+                    for state in bridge.snapshot_requests()
+                    if state["command"] == CMD_SET_STATE
+                )
+            )
+        finally:
+            pad.close()
+
+    def test_human_ai_stream_one_and_release_all_touch_slot1_only(self):
+        bridge = self.make_bridge(
+            slot0_status=STATUS_PLAYER_NOT_BRIDGED, slot1_status=0
+        )
+        pad = pad_module.Pad(self.socket_path, human_ai=True)
+        try:
+            before = len(bridge.snapshot_requests())
+            refused = pad.stream_one(
+                {"buttons": "A"}, ttl_ms=300, player=0
+            )
+            self.assertFalse(refused["ok"])
+            self.assertIsNotNone(refused["error"])
+            self.assertIn("player 0", refused["error"])
+            self.assert_json_result(refused)
+            self.assertEqual(len(bridge.snapshot_requests()), before)
+
+            streamed = pad.stream_one(
+                {"buttons": "B", "lx": 0.5}, ttl_ms=400, player=1
+            )
+            self.assertTrue(streamed["ok"], streamed.get("error"))
+            self.assertEqual(
+                set(streamed),
+                {"ok", "player", "ack_packet", "packet", "ttl_ms", "error"},
+            )
+            self.assertEqual(streamed["player"], 1)
+            self.assertEqual(streamed["ttl_ms"], 400)
+            self.assertIsNotNone(streamed["ack_packet"])
+            self.assertIsNotNone(streamed["packet"])
+            self.assertIsNone(streamed["error"])
+            self.assert_json_result(streamed)
+            states = self.state_requests(bridge)
+            self.assertEqual(len(states), 1)
+            self.assertEqual(states[0]["player"], 1)
+            self.assertEqual(states[0]["buttons"], 0x2000)
+            self.assertEqual(states[0]["lx"], 16384)
+            self.assertEqual(states[0]["hold_ms"], 400)
+
+            released = pad.release_all()
+            self.assertTrue(released["ok"], released.get("error"))
+            self.assertIsNone(released["first"])
+            self.assertEqual(released["second"]["player"], 1)
+            self.assertTrue(released["second"]["ok"])
+            self.assertEqual(
+                [state["player"] for state in self.state_requests(bridge)],
+                [1, 1],
+            )
+            self.assertEqual(
+                [state["buttons"] for state in self.state_requests(bridge)],
+                [0x2000, 0],
+            )
+            self.assertEqual(bridge.effective_state(1)[0], (0,) * 7)
+            self.assertFalse(
+                any(
+                    request["player"] == 0
+                    for request in bridge.snapshot_requests()
+                    if request["command"] == CMD_SET_STATE
+                )
+            )
+        finally:
+            pad.close()
+
+    def test_human_ai_stream_one_error_releases_slot1_only(self):
+        bridge = self.make_bridge(
+            slot0_status=STATUS_PLAYER_NOT_BRIDGED,
+            slot1_status=0,
+            fail_press_player=1,
+        )
+        with pad_module.Pad(self.socket_path, human_ai=True) as pad:
+            result = pad.stream_one({"buttons": "A"}, ttl_ms=250, player=1)
+            self.assertFalse(result["ok"])
+            self.assertIsNotNone(result["error"])
+            self.assertIn("bridge status", result["error"])
+            states = self.state_requests(bridge)
+            self.assertEqual(
+                [(state["player"], state["buttons"]) for state in states],
+                [(1, 0x1000), (1, 0)],
+            )
+            self.assertEqual(bridge.effective_state(1)[0], (0,) * 7)
+
+    def test_stream_one_single_and_dual_allowed_players(self):
+        bridge = self.make_bridge()
+        with pad_module.Pad(self.socket_path) as pad:
+            before = len(bridge.snapshot_requests())
+            refused = pad.stream_one(
+                {"buttons": "A"}, ttl_ms=300, player=1
+            )
+            self.assertFalse(refused["ok"])
+            self.assertIn("player 1", refused["error"])
+            self.assertEqual(len(bridge.snapshot_requests()), before)
+            allowed = pad.stream_one(
+                {"buttons": "A"}, ttl_ms=300, player=0
+            )
+            self.assertTrue(allowed["ok"], allowed.get("error"))
+            self.assertEqual(allowed["player"], 0)
+            states = self.state_requests(bridge)
+            self.assertEqual(
+                [(state["player"], state["hold_ms"]) for state in states],
+                [(0, 300)],
+            )
+        bridge.stop()
+
+        bridge = self.make_bridge(slot1_status=0)
+        with pad_module.Pad(self.socket_path, dual=True) as pad:
+            for player in (0, 1):
+                result = pad.stream_one(
+                    {"buttons": "A"}, ttl_ms=350, player=player
+                )
+                self.assertTrue(result["ok"], result.get("error"))
+                self.assertEqual(result["player"], player)
+            states = self.state_requests(bridge)
+            self.assertEqual(
+                [state["player"] for state in states], [0, 1]
+            )
+            self.assertEqual(
+                [state["hold_ms"] for state in states], [350, 350]
+            )
+            self.assertTrue(pad.release_all()["ok"])
+            self.assertEqual(
+                [state["player"] for state in self.state_requests(bridge)],
+                [0, 1, 0, 1],
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

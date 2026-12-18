@@ -63,6 +63,7 @@ def make_sample(
     paused=0,
     age_ms=12.0,
     mono_ns=None,
+    clock=None,
     team0_positions=None,
     team1_positions=None,
 ):
@@ -97,7 +98,7 @@ def make_sample(
         "play_ticks": seq * 3,
         "phase": phase,
         "paused": paused,
-        "clock": seq,
+        "clock": int(seq if clock is None else clock),
         "tick_fraction": 0.0,
         "score": [int(score[0]), int(score[1])],
         "attempted": [int(attempted[0]), int(attempted[1])],
@@ -339,8 +340,9 @@ class TestSpecifications(unittest.TestCase):
             {"kind": "unknown"},
             {"kind": "llm", "model": ""},
             {"kind": "llm", "ttl_ms": 50},
-            {"kind": "llm", "ttl_ms": 2000},
+            {"kind": "llm", "ttl_ms": 3001},
             {"kind": "llm", "ttl_ms": True},
+            {"kind": "llm", "fallback_mode": "chaos"},
             {"kind": "llm", "temperature": 3.0},
             {"kind": "llm", "temperature": float("nan")},
             {"kind": "llm", "artificial_latency_ms": -1.0},
@@ -353,12 +355,87 @@ class TestSpecifications(unittest.TestCase):
         self.assertEqual(
             MT.AgentSpec.from_dict({"kind": "llm", "ttl_ms": 600}).ttl_ms, 600
         )
+        self.assertEqual(
+            MT.AgentSpec.from_dict({"kind": "llm", "ttl_ms": 3000}).ttl_ms, 3000
+        )
+        self.assertEqual(
+            MT.AgentSpec.from_dict({"kind": "llm"}).fallback_mode, "predictive"
+        )
+        minimal = MT.AgentSpec.from_dict({"kind": "llm", "fallback_mode": "minimal"})
+        self.assertEqual(minimal.fallback_mode, "minimal")
+        self.assertEqual(minimal.to_dict()["fallback_mode"], "minimal")
         with self.assertRaises(ValueError):
             MT.VerificationSpec(min_commands=-1).validate()
         with self.assertRaises(ValueError):
             MT.VerificationSpec(max_decision_gap_ms=0).validate()
         with self.assertRaises(ValueError):
             MT.VerificationSpec(min_active_seconds=float("inf")).validate()
+
+    def test_human_vs_ai_spec_and_human_agent_noop(self):
+        self.assertIn("human", MT.VALID_AGENT_KINDS)
+        self.assertIn("human-vs-ai", MT.VALID_MODES)
+        MT.AgentSpec(kind="human").validate()
+        for away_kind in ("decision2", "llm", "predictive", "rule", "control_showcase"):
+            spec = MT.MatchTaskSpec(
+                task_id="human-ai",
+                mode="human-vs-ai",
+                home_agent=MT.AgentSpec(kind="human"),
+                away_agent=MT.AgentSpec(kind=away_kind),
+            )
+            spec.validate()
+            restored = MT.MatchTaskSpec.from_json(spec.to_json())
+            self.assertEqual(restored.to_dict(), spec.to_dict())
+            self.assertEqual(restored.mode, "human-vs-ai")
+        for bad_home, bad_away in (
+            ("predictive", "predictive"),
+            ("human", "cpu"),
+            ("human", "human"),
+            ("cpu", "predictive"),
+        ):
+            with self.assertRaises(ValueError, msg=(bad_home, bad_away)):
+                MT.MatchTaskSpec(
+                    mode="human-vs-ai",
+                    home_agent=MT.AgentSpec(kind=bad_home),
+                    away_agent=MT.AgentSpec(kind=bad_away),
+                ).validate()
+        with self.assertRaises(ValueError):
+            MT.MatchTaskSpec(
+                mode="ai-vs-ai",
+                home_agent=MT.AgentSpec(kind="human"),
+                away_agent=MT.AgentSpec(kind="predictive"),
+            ).validate()
+        agent = MT.TwoTierAgent(0, MT.AgentSpec(kind="human"))
+        try:
+            result = agent.step(make_sample(1), home_attack="left")
+            self.assertEqual(result["action"], MT.neutral_action())
+            self.assertEqual(result["primitive"], "hold")
+            self.assertEqual(result["intent_source"], "human")
+            self.assertFalse(result["intent_active"])
+            self.assertEqual(agent.summary()["kind"], "human")
+        finally:
+            agent.close()
+
+    def test_full_match_spec_roundtrip_and_cli_flag(self):
+        spec = MT.MatchTaskSpec(task_id="full-match", full_match=True)
+        spec.validate()
+        restored = MT.MatchTaskSpec.from_json(spec.to_json())
+        self.assertTrue(restored.full_match)
+        self.assertFalse(MT.MatchTaskSpec().full_match)
+        self.assertFalse(
+            MT.MatchTaskSpec.from_dict(MT.MatchTaskSpec().to_dict()).full_match
+        )
+        parser = RESTREET_TASK.build_parser()
+        args = parser.parse_args(["run", "--session", "abc", "--full-match"])
+        built = RESTREET_TASK.build_spec_from_args(args)
+        self.assertTrue(built.full_match)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "full.json"
+            MT.save_task_spec(spec, path)
+            args_file = parser.parse_args(
+                ["run", "--session", "abc", "--spec", str(path)]
+            )
+            loaded = RESTREET_TASK.build_spec_from_args(args_file)
+            self.assertTrue(loaded.full_match)
 
 
 class TestWarmupAndCatalog(unittest.TestCase):
@@ -435,6 +512,31 @@ class TestWarmupAndCatalog(unittest.TestCase):
             else:
                 sys.modules["restreet_env.football_actions"] = previous
             MT.reset_action_catalog_cache()
+
+    def test_warmup_and_user_prompts_mandate_batched_steps_schema(self):
+        self.assertEqual(MT.LLM_MAX_TOKENS, 220)
+        spec = MT.MatchTaskSpec(task_id="batched-schema", mode="ai-vs-ai")
+        prompt = MT.build_warmup_prompt(spec, side="home", home_attack="left")
+        self.assertIn("MANDATORY OUTPUT SCHEMA", prompt)
+        self.assertIn('{"ttl_ms":2200,"steps":[', prompt)
+        self.assertIn('"until":"ball_released"', prompt)
+        self.assertIn('"cancel_on":["turnover","stoppage","score_changed"]', prompt)
+        self.assertIn("Offensive 2-step example", prompt)
+        self.assertIn("Defensive 2-step example", prompt)
+        self.assertIn("switch_defender", prompt)
+        self.assertIn("standing_tackle", prompt)
+        self.assertIn("if_closed", prompt)
+        user_prompt, _ctx, error = MT.build_llm_user_prompt(make_sample(1), 0, "left")
+        self.assertIsNone(error)
+        self.assertIn("ALWAYS output a 2-to-3 step conditional micro-plan", user_prompt)
+        self.assertIn('"steps":[', user_prompt)
+        self.assertIn("no markdown fences", user_prompt)
+        messages = MT._build_llm_messages(prompt, user_prompt)
+        self.assertEqual(messages["max_tokens"], 220)
+        self.assertIn(
+            "ALWAYS a 2-3 step conditional micro-plan",
+            messages["messages"][1]["content"],
+        )
 
 
 class TestLocalPoliciesAndActions(unittest.TestCase):
@@ -914,6 +1016,410 @@ class TestTwoTierAsyncEngine(unittest.TestCase):
             agent.close()
 
 
+class TestFallbackPlansAndMemory(unittest.TestCase):
+    @staticmethod
+    def _decision_executor(decision: dict):
+        def executor(request):
+            return {
+                "ok": True, "request_id": request.request_id, "timed_out": False,
+                "rtt_ms": 5.0, "decision": copy.deepcopy(decision),
+                "input_tokens": 10, "output_tokens": 5, "cost_usd": 0.000001,
+            }
+        return executor
+
+    @staticmethod
+    def _pass_positions():
+        team0 = {
+            0: (-55.0, 0.0, 0.0),
+            1: (20.0, 0.0, 8.0),
+            2: (18.0, 0.0, -6.0),
+            3: (20.0, 0.0, 0.0),
+            4: (10.0, 0.0, 2.0),
+        }
+        team1 = {
+            5: (55.0, 0.0, 0.0),
+            6: (32.0, 0.0, 12.0),
+            7: (35.0, 0.0, -10.0),
+            8: (45.0, 0.0, 15.0),
+            9: (48.0, 0.0, 2.0),
+        }
+        return team0, team1
+
+    def _carrying_sample(self, seq: int, **kwargs):
+        team0, team1 = self._pass_positions()
+        team0 = dict(team0)
+        team0[4] = (10.0, 0.0, 2.0)
+        team1 = dict(team1)
+        return make_sample(
+            seq, ball=(10.0, 0.4, 2.0), active=(4, 9),
+            candidate_team=0, candidate_slot=4, handler=4,
+            team0_positions=team0, team1_positions=team1, **kwargs,
+        )
+
+    def _run_until_plan_action(self, agent, sample_factory, *, limit=20):
+        now = 100.0
+        seq = 1
+        for _ in range(limit):
+            result = agent.step(sample_factory(seq), home_attack="left", now_mono=now)
+            seq += 1
+            now += 0.05
+            if result["intent_source"].startswith("tier2_"):
+                return result, now, seq
+            time.sleep(0.01)
+        self.fail("plan action never executed")
+
+    def test_fallback_mode_minimal_never_fires_autonomous_buttons_or_skills(self):
+        spec = MT.AgentSpec(kind="predictive", fallback_mode="minimal")
+        task = MT.MatchTaskSpec(task_id="minimal-fallback", home_agent=spec)
+        agent = MT.TwoTierAgent(0, spec, task=task, side="home")
+        try:
+            agent.warm_up("left")
+            samples = [
+                make_sample(1),
+                make_sample(2, ball=(20.0, 0.4, 8.0)),
+                make_sample(3, active=(4, 9), candidate_team=1,
+                            candidate_slot=9, handler=9, ball=(40.0, 0.4, 0.0)),
+                make_sample(4, ball=(11.0, 0.4, 2.5)),
+            ]
+            for sample in samples:
+                result = agent.step(sample, home_attack="left")
+                action = result["action"]
+                self.assertEqual(action["buttons"], "")
+                self.assertEqual(action["lt"], 0.0)
+                self.assertEqual(action["rx"], 0.0)
+                self.assertEqual(action["ry"], 0.0)
+                self.assertEqual(action["rt"], 0.45)
+                self.assertEqual(result["primitive"], "movement")
+                self.assertFalse(result["intent_active"])
+            action = result["action"]
+            self.assertTrue(action["lx"] != 0.0 or action["ly"] != 0.0)
+            summary = agent.summary()
+            self.assertEqual(summary["kind"], "predictive")
+            self.assertEqual(summary["fallback_mode"], "minimal")
+            self.assertEqual(summary["tier1"]["ticks"], len(samples))
+            self.assertEqual(summary["tier1"]["fallback_ticks"], len(samples))
+            self.assertEqual(summary["tier1"]["model_controlled_ticks"], 0)
+            self.assertEqual(summary["tier1"]["model_controlled_pct"], 0.0)
+        finally:
+            agent.close()
+
+    def test_plan_parsing_validation_and_prompt_format(self):
+        spec = MT.AgentSpec(kind="llm", ttl_ms=3000)
+        plan_text = json.dumps({
+            "ttl_ms": 2200,
+            "steps": [
+                {"intent": "give_and_go", "target_slot": 3,
+                 "until": "ball_released", "max_ticks": 6},
+                {"intent": "ball_roll_right", "until": "done", "max_ticks": 6},
+                {"intent": "shoot", "corner": "top", "if": "shot_open",
+                 "else": {"intent": "short_pass", "target_slot": 4}},
+            ],
+            "cancel_on": ["turnover", "stoppage", "score_changed"],
+        })
+        decision = MT.parse_llm_content(plan_text, spec)
+        self.assertEqual(decision.ttl_ms, 2200)
+        self.assertEqual(len(decision.steps), 3)
+        self.assertEqual(decision.intent, "give_and_go")
+        self.assertEqual(decision.steps[1].intent, "skill_ball_roll")
+        self.assertEqual(decision.steps[2].corner, "center")
+        self.assertEqual(decision.steps[2].if_cond, "shot_open")
+        self.assertEqual(decision.steps[2].else_step.intent, "short_pass")
+        self.assertEqual(decision.steps[2].else_step.target_slot, 4)
+        self.assertEqual(decision.cancel_on, ["turnover", "stoppage", "score_changed"])
+        restored = MT.ModelDecision.from_dict(decision.to_dict())
+        self.assertEqual(restored.to_dict(), decision.to_dict())
+        clamped = MT.parse_llm_content(json.dumps({
+            "steps": [{"intent": "carry", "max_ticks": 99},
+                      {"intent": "carry", "max_ticks": -5}],
+        }), spec)
+        self.assertEqual(clamped.steps[0].max_ticks, MT.MAX_PLAN_STEP_TICKS)
+        self.assertEqual(clamped.steps[1].max_ticks, 1)
+        self.assertEqual(clamped.cancel_on, list(MT.VALID_PLAN_CANCEL))
+        bad_plans = [
+            {"steps": []},
+            {"steps": [{"intent": "carry"}] * 5},
+            {"steps": [{"intent": "dance"}]},
+            {"steps": [{"intent": "carry", "until": "forever"}]},
+            {"steps": [{"intent": "carry", "if": "unknown"}]},
+            {"steps": [{"intent": "carry", "max_ticks": True}]},
+            {"steps": [{"intent": "carry", "unknown": 1}]},
+            {"steps": [{"intent": "carry",
+                        "else": {"intent": "carry", "else": {"intent": "shoot"}}}]},
+            {"steps": [{"intent": "carry"}], "cancel_on": ["weather"]},
+            {"steps": [{"intent": "carry"}], "ttl_ms": 4000},
+            {"steps": [{"intent": "carry"}], "unexpected": 1},
+        ]
+        for bad in bad_plans:
+            with self.assertRaises(ValueError, msg=str(bad)):
+                MT.parse_llm_content(json.dumps(bad), spec)
+        messages = MT._build_llm_messages("sys", "user")
+        self.assertEqual(messages["max_tokens"], 220)
+        self.assertIn("no markdown fences", messages["messages"][1]["content"])
+        prompt = MT.build_warmup_prompt(
+            MT.MatchTaskSpec(task_id="plan-prompt"), side="home", home_attack="left"
+        )
+        for token in ('"intent"', '"if_closed"', '"ttl_ms"', '"steps"',
+                      '"until"', '"cancel_on"', '"else"', "Micro-plan"):
+            self.assertIn(token, prompt)
+        user_prompt, _context, error = MT.build_llm_user_prompt(
+            make_sample(1), 0, "left"
+        )
+        self.assertIsNone(error)
+        self.assertIn('"steps"', user_prompt)
+        self.assertIn("no markdown fences", user_prompt)
+
+    def test_multistep_plan_executes_across_teammate_actor_switch(self):
+        decision = MT.ModelDecision(
+            intent="give_and_go", target_slot=3, if_closed="shield",
+            ttl_ms=2200, source="llm",
+            steps=[
+                MT.PlanStep(intent="give_and_go", target_slot=3,
+                            until="ball_released", max_ticks=6),
+                MT.PlanStep(intent="shoot", until="done", max_ticks=1),
+            ],
+            cancel_on=["turnover", "stoppage", "score_changed"],
+        ).to_dict()
+        spec = MT.AgentSpec(kind="llm", model="mock-llm", ttl_ms=2200,
+                            trigger_mode="periodic")
+        task = MT.MatchTaskSpec(task_id="multi-step", home_agent=spec)
+        agent = MT.TwoTierAgent(0, spec, task=task, side="home",
+                                tier2_executor=self._decision_executor(decision))
+        try:
+            agent.warm_up("left")
+            first, now, seq = self._run_until_plan_action(
+                agent, lambda n: self._carrying_sample(n)
+            )
+            self.assertEqual(first["primitive"], "give_and_go")
+            self.assertTrue(first["intent_source"].startswith("tier2_"))
+            self.assertTrue(first["intent_active"])
+            team0, team1 = self._pass_positions()
+            shot_team0 = dict(team0)
+            shot_team0[3] = (40.0, 0.0, 0.0)
+            shot_team1 = {
+                5: (55.0, 0.0, 0.0), 6: (50.0, 0.0, 5.0),
+                7: (50.0, 0.0, -5.0), 8: (30.0, 0.0, 12.0),
+                9: (45.0, 0.0, 0.0),
+            }
+            switched = make_sample(
+                seq, ball=(40.0, 0.4, 0.0), active=(3, 9),
+                candidate_team=0, candidate_slot=3, handler=3,
+                team0_positions=shot_team0, team1_positions=shot_team1,
+            )
+            second = agent.step(switched, home_attack="left", now_mono=now + 0.05)
+            self.assertEqual(second["primitive"], "shoot")
+            self.assertTrue(second["intent_source"].startswith("tier2_"))
+            self.assertTrue(second["intent_active"])
+            self.assertEqual(second["action"]["buttons"], "B")
+            summary = agent.summary()
+            self.assertGreaterEqual(summary["tier2"]["plans_accepted"], 1)
+            self.assertGreaterEqual(summary["tier2"]["plan_steps_executed"], 2)
+            self.assertEqual(summary["tier1"]["model_controlled_ticks"], 2)
+            self.assertTrue(any("plan done" in e for e in agent.memory.snapshot()))
+        finally:
+            agent.close()
+
+    def test_plan_conditional_else_branch_executes(self):
+        decision = MT.ModelDecision(
+            intent="shoot", corner="center", if_closed="shield", ttl_ms=2000,
+            source="llm",
+            steps=[
+                MT.PlanStep(
+                    intent="shoot", corner="center", if_cond="shot_open",
+                    else_step=MT.PlanStep(intent="short_pass", target_slot=1),
+                    until="ball_released", max_ticks=3,
+                ),
+            ],
+            cancel_on=list(MT.VALID_PLAN_CANCEL),
+        ).to_dict()
+        spec = MT.AgentSpec(kind="llm", model="mock-llm", ttl_ms=2000,
+                            trigger_mode="periodic")
+        task = MT.MatchTaskSpec(task_id="else-branch", home_agent=spec)
+        agent = MT.TwoTierAgent(0, spec, task=task, side="home",
+                                tier2_executor=self._decision_executor(decision))
+        try:
+            agent.warm_up("left")
+            result, _now, _seq = self._run_until_plan_action(
+                agent, lambda n: self._carrying_sample(n)
+            )
+            self.assertEqual(result["primitive"], "short_pass")
+            self.assertEqual(result["action"]["buttons"], "A")
+            self.assertTrue(result["intent_active"])
+            summary = agent.summary()["tier2"]
+            self.assertEqual(summary["plan_branches_taken"], 1)
+            self.assertGreaterEqual(summary["plan_steps_executed"], 1)
+        finally:
+            agent.close()
+
+    def test_plan_cancel_on_turnover(self):
+        decision = MT.ModelDecision(
+            intent="give_and_go", target_slot=3, if_closed="shield",
+            ttl_ms=2200, source="llm",
+            steps=[
+                MT.PlanStep(intent="give_and_go", target_slot=3,
+                            until="done", max_ticks=10),
+                MT.PlanStep(intent="shoot", until="done", max_ticks=1),
+            ],
+            cancel_on=["turnover"],
+        ).to_dict()
+        spec = MT.AgentSpec(kind="llm", model="mock-llm", ttl_ms=2200,
+                            trigger_mode="periodic")
+        task = MT.MatchTaskSpec(task_id="cancel-turnover", home_agent=spec)
+        agent = MT.TwoTierAgent(0, spec, task=task, side="home",
+                                tier2_executor=self._decision_executor(decision))
+        try:
+            agent.warm_up("left")
+            first, now, seq = self._run_until_plan_action(
+                agent, lambda n: self._carrying_sample(n)
+            )
+            self.assertEqual(first["primitive"], "give_and_go")
+            team0, team1 = self._pass_positions()
+            turnover = make_sample(
+                seq, ball=(40.0, 0.4, 0.0), active=(4, 9),
+                candidate_team=1, candidate_slot=9, handler=9,
+                team0_positions=team0, team1_positions=team1,
+            )
+            after = agent.step(turnover, home_attack="left", now_mono=now + 0.05)
+            self.assertFalse(after["intent_active"])
+            self.assertNotIn("tier2_", after["intent_source"])
+            summary = agent.summary()["tier2"]
+            self.assertGreaterEqual(summary["active_invalidated"], 1)
+            self.assertGreaterEqual(summary["invalidation_reasons"].get("turnover", 0), 1)
+            self.assertTrue(any("plan cancel turnover" in e
+                                for e in agent.memory.snapshot()))
+        finally:
+            agent.close()
+
+    def test_model_controlled_pct_tracks_tier2_vs_fallback(self):
+        decision = MT.ModelDecision(
+            intent="short_pass", target_slot=1, if_closed="shield",
+            ttl_ms=500, source="llm",
+        ).to_dict()
+        spec = MT.AgentSpec(kind="llm", model="mock-llm", ttl_ms=500,
+                            trigger_mode="periodic")
+        task = MT.MatchTaskSpec(task_id="model-pct", home_agent=spec)
+        agent = MT.TwoTierAgent(0, spec, task=task, side="home",
+                                tier2_executor=self._decision_executor(decision))
+        try:
+            agent.warm_up("left")
+            now = 500.0
+            observed_model = 0
+            observed_fallback = 0
+            for seq in range(1, 31):
+                result = agent.step(self._carrying_sample(seq),
+                                    home_attack="left", now_mono=now)
+                if result["intent_active"]:
+                    observed_model += 1
+                else:
+                    observed_fallback += 1
+                now += 0.05
+                time.sleep(0.005)
+            summary = agent.summary()["tier1"]
+            self.assertEqual(summary["ticks"], 30)
+            self.assertEqual(summary["model_controlled_ticks"], observed_model)
+            self.assertEqual(summary["fallback_ticks"], observed_fallback)
+            self.assertGreater(observed_model, 0)
+            self.assertGreater(observed_fallback, 0)
+            self.assertEqual(
+                summary["model_controlled_pct"],
+                round(100.0 * observed_model / 30, 2),
+            )
+        finally:
+            agent.close()
+
+    def test_tactical_memory_bounded_and_injected_into_prompts(self):
+        memory = MT.TacticalMemory()
+        for index in range(8):
+            memory.record("event " + str(index) + " " + ("x" * 80))
+        self.assertEqual(len(memory), 5)
+        self.assertEqual(len(memory.events), 5)
+        self.assertEqual(memory.snapshot()[0].split()[1], "3")
+        formatted = memory.format()
+        self.assertTrue(formatted.startswith("MEMORY:"))
+        self.assertLessEqual(len(formatted), 320)
+        self.assertLessEqual(len(formatted.encode("utf-8")), 320)
+        memory.clear()
+        memory.record("pass tried +1")
+        memory.record("plan done 2 steps")
+        sample = make_sample(1)
+        llm_prompt, _context, error = MT.build_llm_user_prompt(
+            sample, 0, "left", memory=memory.format()
+        )
+        self.assertIsNone(error)
+        self.assertIn("MEMORY:", llm_prompt)
+        self.assertIn("pass tried +1", llm_prompt)
+        decision_input, _context, error = MT.build_decision2_input(
+            sample, 0, "left", memory=memory.format()
+        )
+        self.assertIsNone(error)
+        self.assertIn("MEMORY:", decision_input)
+        self.assertIn("plan done 2 steps", decision_input)
+
+        captured = {"llm": [], "decision2": []}
+
+        class FakeLLMClient:
+            def chat(self, system_prompt, user_prompt):
+                captured["llm"].append(user_prompt)
+                return {
+                    "ok": True, "timed_out": False, "rtt_ms": 1.0,
+                    "content": json.dumps({
+                        "intent": "short_pass", "target_slot": 1,
+                        "corner": None, "skill": None,
+                        "if_closed": "shield", "ttl_ms": 500,
+                    }),
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }
+
+            def close(self):
+                return None
+
+        class FakeDecision2Client:
+            def create(self, input_text, questions):
+                captured["decision2"].append(input_text)
+                return {
+                    "ok": True, "timed_out": False, "rtt_ms": 1.0,
+                    "body": _decision2_mock_response({"questions": questions}),
+                    "usage": {"total_input_tokens": 10},
+                }
+
+            def close(self):
+                return None
+
+        for kind, fake, key in (
+            ("llm", FakeLLMClient(), "llm"),
+            ("decision2", FakeDecision2Client(), "decision2"),
+        ):
+            spec = MT.AgentSpec(kind=kind, model="mock", ttl_ms=500,
+                                trigger_mode="periodic")
+            task = MT.MatchTaskSpec(task_id="memory-inject-" + kind,
+                                    home_agent=spec)
+            agent = MT.TwoTierAgent(0, spec, task=task, side="home")
+            try:
+                if agent._llm_client is not None:
+                    agent._llm_client.close()
+                    agent._llm_client = fake
+                if agent._decision2_client is not None:
+                    agent._decision2_client.close()
+                    agent._decision2_client = fake
+                agent.warm_up("left")
+                agent.memory.record("pass tried +1")
+                base = 700.0
+                for seq in range(1, 12):
+                    agent.step(self._carrying_sample(seq),
+                               home_attack="left", now_mono=base + seq * 0.05)
+                    if captured[key]:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(captured[key], key)
+                self.assertIn("MEMORY:", captured[key][0])
+                self.assertIn("pass tried +1", captured[key][0])
+                for _ in range(12):
+                    agent.memory.record("noise " + ("z" * 100))
+                self.assertLessEqual(len(agent.memory), 5)
+                self.assertLessEqual(len(agent.memory.format()), 320)
+            finally:
+                agent.close()
+
+
 class TestProvisioningAndCLI(unittest.TestCase):
     def test_run_command_end_to_end_with_fake_transport(self):
         from unittest import mock
@@ -1182,6 +1688,283 @@ class TestProvisioningAndCLI(unittest.TestCase):
         self.assertEqual(status, 1)
         payload = json.loads(stdout.getvalue().strip())
         self.assertFalse(payload["ok"])
+
+    def test_cli_fallback_mode_flags_and_spec_preservation(self):
+        parser = RESTREET_TASK.build_parser()
+        args = parser.parse_args([
+            "run", "--session", "abc",
+            "--home-fallback-mode", "minimal",
+            "--away-fallback-mode", "predictive",
+        ])
+        spec = RESTREET_TASK.build_spec_from_args(args)
+        self.assertEqual(spec.home_agent.fallback_mode, "minimal")
+        self.assertEqual(spec.away_agent.fallback_mode, "predictive")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "task.json"
+            saved = MT.MatchTaskSpec(
+                task_id="fallback-spec",
+                home_agent=MT.AgentSpec(kind="llm", fallback_mode="minimal"),
+                away_agent=MT.AgentSpec(kind="llm", fallback_mode="minimal"),
+            )
+            MT.save_task_spec(saved, path)
+            args_file = parser.parse_args(["run", "--session", "abc",
+                                           "--spec", str(path)])
+            loaded = RESTREET_TASK.build_spec_from_args(args_file)
+            self.assertEqual(loaded.home_agent.fallback_mode, "minimal")
+            self.assertEqual(loaded.away_agent.fallback_mode, "minimal")
+            args_override = parser.parse_args([
+                "run", "--session", "abc", "--spec", str(path),
+                "--away-fallback-mode", "predictive",
+            ])
+            overridden = RESTREET_TASK.build_spec_from_args(args_override)
+            self.assertEqual(overridden.home_agent.fallback_mode, "minimal")
+            self.assertEqual(overridden.away_agent.fallback_mode, "predictive")
+
+    def test_human_vs_ai_runner_streams_only_away_pad_one(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            session_dir = Path(td) / "session"
+            session_dir.mkdir()
+            spec = MT.MatchTaskSpec(
+                task_id="human-vs-ai-run", mode="human-vs-ai",
+                max_match_seconds=30.0, hz=20.0,
+                home_agent=MT.AgentSpec(kind="human"),
+                away_agent=MT.AgentSpec(kind="predictive"),
+                verification=MT.VerificationSpec(
+                    min_active_seconds=0.5, min_commands=5,
+                    max_decision_gap_ms=1000.0, min_verified_primitives=0,
+                ),
+            )
+            spec_path = Path(td) / "task.json"
+            MT.save_task_spec(spec, spec_path)
+            meta = {
+                "state": "running", "dual": False, "telemetry": True,
+                "human_ai": True,
+                "deadline_mono": time.monotonic() + 60.0,
+                "action_deadline_mono": time.monotonic() + 55.0,
+                "deadline_unix": time.time() + 60.0,
+                "action_deadline_unix": time.time() + 55.0,
+            }
+            samples = [
+                make_sample(
+                    seq, phase=12 if seq % 5 else 3, paused=0, clock=100 + seq
+                )
+                for seq in range(1, 60)
+            ]
+            transport = {"streams": [], "acts": [], "releases": 0}
+
+            class FakeDaemon:
+                class PersistentControlClient:
+                    def __init__(self, socket_path, timeout=3.0):
+                        self.persistent_ok = True
+                        self.connects = 1
+                        self.fallbacks = 0
+
+                    def request(self, payload, timeout=None):
+                        cmd = payload.get("cmd")
+                        if cmd == "status":
+                            return {"ok": True, "running": True}
+                        if cmd == "stream_one":
+                            transport["streams"].append(payload)
+                            return {
+                                "ok": True, "player": payload.get("player"),
+                                "ttl_ms": payload.get("ttl_ms"),
+                                "packet": 7, "ack_packet": 7,
+                            }
+                        if cmd == "act":
+                            transport["acts"].append(payload)
+                            return {"ok": True}
+                        if cmd == "release_all":
+                            transport["releases"] += 1
+                            return {"ok": True}
+                        return {"ok": False, "error": "unexpected"}
+
+                    def close(self):
+                        return None
+
+                @staticmethod
+                def is_kickoff_formation(_sample):
+                    return False
+
+                @staticmethod
+                def infer_home_attack_from_kickoff(_sample):
+                    return "left"
+
+            read_state = {"calls": 0}
+
+            def fake_read(path, after=0):
+                read_state["calls"] += 1
+                index = min(read_state["calls"] - 1, len(samples) - 1)
+                return samples[index]
+
+            live_calls = {"count": 0}
+
+            def fake_require_live(meta_arg, hold_ms=None):
+                live_calls["count"] += 1
+                if live_calls["count"] > 40:
+                    raise S.SessionError("session deadline expired")
+                return 10.0
+
+            parser = RESTREET_TASK.build_parser()
+            args = parser.parse_args([
+                "run", "--session", "fake-human", "--spec", str(spec_path),
+            ])
+            stdout = io.StringIO()
+            with mock.patch.object(RESTREET_TASK.S, "control_socket_path",
+                                   return_value=(session_dir, meta, "/tmp/fake-human.sock")), \
+                    mock.patch.object(RESTREET_TASK.S, "require_live_metadata",
+                                      side_effect=fake_require_live), \
+                    mock.patch.object(RESTREET_TASK.P, "read", side_effect=fake_read), \
+                    mock.patch.object(RESTREET_TASK.MT, "load_restreet_daemon",
+                                      return_value=FakeDaemon), \
+                    contextlib.redirect_stdout(stdout):
+                status = RESTREET_TASK.run_task(args)
+            self.assertEqual(status, 0, stdout.getvalue())
+            self.assertGreaterEqual(len(transport["streams"]), 5)
+            for payload in transport["streams"]:
+                self.assertEqual(payload["cmd"], "stream_one")
+                self.assertEqual(payload["player"], 1)
+                self.assertEqual(payload["ttl_ms"], MT.STREAM_TTL_MS)
+                self.assertIn("action", payload)
+                self.assertEqual(payload["action"]["hold_ms"], MT.STREAM_TTL_MS)
+            self.assertEqual(transport["acts"], [])
+            self.assertGreaterEqual(transport["releases"], 1)
+            summary = json.loads((session_dir / "task-run.json").read_text())
+            self.assertEqual(summary["mode"], "human-vs-ai")
+            self.assertGreaterEqual(summary["commands"], 5)
+            self.assertTrue(summary["release_all_ok"])
+            bad_meta = dict(meta)
+            bad_meta.pop("human_ai")
+            with mock.patch.object(RESTREET_TASK.S, "control_socket_path",
+                                   return_value=(session_dir, bad_meta, "/tmp/fake-human.sock")):
+                with self.assertRaises(S.SessionError):
+                    RESTREET_TASK.run_task(args)
+
+    def test_full_match_halftime_nudge_and_full_time_exit(self):
+        from unittest import mock
+
+        class FakeTime:
+            def __init__(self):
+                self.now = 1000.0
+
+            def monotonic(self):
+                return self.now
+
+            def time(self):
+                return 1800000000.0 + (self.now - 1000.0)
+
+            def sleep(self, seconds):
+                self.now += max(float(seconds), 0.001)
+
+        fake_time = FakeTime()
+        with tempfile.TemporaryDirectory() as td:
+            session_dir = Path(td) / "session"
+            session_dir.mkdir()
+            meta = {
+                "state": "running", "dual": True, "telemetry": True,
+                "deadline_mono": 5000.0, "action_deadline_mono": 4900.0,
+                "deadline_unix": 1900000000.0, "action_deadline_unix": 1900000000.0,
+            }
+            transport = {"streams": [], "acts": [], "releases": 0}
+
+            class FakeDaemon:
+                class PersistentControlClient:
+                    def __init__(self, socket_path, timeout=3.0):
+                        self.persistent_ok = True
+                        self.connects = 1
+                        self.fallbacks = 0
+
+                    def request(self, payload, timeout=None):
+                        cmd = payload.get("cmd")
+                        if cmd == "status":
+                            return {"ok": True, "running": True}
+                        if cmd == "stream_pair":
+                            transport["streams"].append(payload)
+                            ttl = payload.get("ttl_ms", 350)
+                            return {
+                                "ok": True,
+                                "first": {"ack_packet": 1, "packet": 1, "ttl_ms": ttl},
+                                "second": {"ack_packet": 2, "packet": 2, "ttl_ms": ttl},
+                            }
+                        if cmd == "act":
+                            transport["acts"].append(payload)
+                            return {"ok": True}
+                        if cmd == "release_all":
+                            transport["releases"] += 1
+                            return {"ok": True}
+                        return {"ok": False, "error": "unexpected"}
+
+                    def close(self):
+                        return None
+
+                @staticmethod
+                def is_kickoff_formation(_sample):
+                    return False
+
+                @staticmethod
+                def infer_home_attack_from_kickoff(_sample):
+                    return "left"
+
+            read_state = {"calls": 0}
+
+            def fake_read(path, after=0):
+                read_state["calls"] += 1
+                seq = read_state["calls"]
+                elapsed = fake_time.now - 1000.0
+                if elapsed < 2.0:
+                    clock = 1180 + min(19, int(elapsed * 10))
+                    return make_sample(seq, phase=12, active=(4, 9), clock=clock)
+                if elapsed < 14.0:
+                    return make_sample(seq, phase=3, active=(4, 9), clock=1195)
+                if elapsed < 17.5:
+                    clock = 2385 if elapsed >= 17.0 else 1201
+                    return make_sample(seq, phase=12, active=(4, 9), clock=clock)
+                return make_sample(seq, phase=3, active=(4, 9), clock=2385)
+
+            def fake_require_live(meta_arg, hold_ms=None):
+                return 4000.0
+
+            parser = RESTREET_TASK.build_parser()
+            args = parser.parse_args([
+                "run", "--session", "fake-full",
+                "--mode", "ai-vs-ai", "--home", "predictive",
+                "--away", "predictive", "--seconds", "900",
+                "--hz", "20", "--home-attack", "left", "--full-match",
+            ])
+            stdout = io.StringIO()
+            with mock.patch.object(RESTREET_TASK, "time", fake_time), \
+                    mock.patch.object(RESTREET_TASK.S, "control_socket_path",
+                                      return_value=(session_dir, meta, "/tmp/fake-full.sock")), \
+                    mock.patch.object(RESTREET_TASK.S, "require_live_metadata",
+                                      side_effect=fake_require_live), \
+                    mock.patch.object(RESTREET_TASK.P, "read", side_effect=fake_read), \
+                    mock.patch.object(RESTREET_TASK.MT, "load_restreet_daemon",
+                                      return_value=FakeDaemon), \
+                    contextlib.redirect_stdout(stdout):
+                status = RESTREET_TASK.run_task(args)
+            self.assertEqual(status, 0, stdout.getvalue())
+            summary = json.loads((session_dir / "task-run.json").read_text())
+            self.assertEqual(summary["exit_reason"], "full_time")
+            self.assertTrue(summary["full_match"])
+            self.assertTrue(summary["halftime_resumed"])
+            self.assertTrue(summary["saw_second_half_active"])
+            self.assertGreaterEqual(summary["halftime_resume_attempts"], 1)
+            self.assertLessEqual(summary["halftime_resume_attempts"], 3)
+            self.assertLess(summary["elapsed_s"], 30.0)
+            nudges = [p for p in transport["acts"]
+                      if p.get("player") == 0 and p.get("buttons") == "A"]
+            self.assertGreaterEqual(len(nudges), 1)
+            events = [
+                json.loads(line)
+                for line in (session_dir / "task-events.jsonl")
+                .read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            event_names = [row.get("event") for row in events]
+            self.assertIn("halftime_resume_nudge", event_names)
+            self.assertIn("halftime_resumed", event_names)
+            self.assertIn("full_time", event_names)
+            self.assertEqual(event_names.count("halftime_resume_nudge"), len(nudges))
 
 
 def _build_pass_fixture(root: Path, *, result_overrides=None, task_overrides=None,
@@ -1560,6 +2343,91 @@ class TestVerifier(unittest.TestCase):
             self.assertTrue(pads_check["ok"])
             self.assertTrue(pads_check["metrics"]["pad_isolation_ok"])
             self.assertFalse(pads_check["metrics"]["away_active_seen"])
+
+    def test_human_vs_ai_verification_pass_and_fail(self):
+        actions = (
+            "short_pass", "through_pass", "lob_pass", "shoot",
+            "switch_defender", "rush_keeper", "street_control", "flick_up",
+            "standing_tackle", "skill_ball_roll", "tactics", "short_pass",
+        )
+
+        def build_fixture(root, *, human_ai=True, away_active=True):
+            effects = []
+            for index, action in enumerate(actions, start=1):
+                effects.append({
+                    "command_index": index, "team": 1, "side": "away",
+                    "action": action, "intent_source": "llm",
+                    "intent_active": True, "buttons": "", "seq": 4,
+                    "sample_mono_ns": BASE_MONO_NS + 3 * 50_000_000,
+                    "t_mono_ms": index * 50.0,
+                    "wall_unix": 1800000000.0 + index,
+                    "active_slot": 9, "situation": "open_attack",
+                })
+            kwargs = {
+                "effects_rows_override": effects,
+                "verification_overrides": {"min_verified_primitives": 0},
+            }
+            if not away_active:
+                kwargs["pitch_mutator"] = lambda rows: [
+                    {**row, "active": [row["active"][0], -1]} for row in rows
+                ]
+            _build_pass_fixture(root, **kwargs)
+            session_path = root / "session.json"
+            session = json.loads(session_path.read_text(encoding="utf-8"))
+            session["dual"] = False
+            session["human_ai"] = bool(human_ai)
+            session_path.write_text(json.dumps(session), encoding="utf-8")
+            task_path = root / "task-run.json"
+            task = json.loads(task_path.read_text(encoding="utf-8"))
+            task["mode"] = "human-vs-ai"
+            task["task_spec"]["mode"] = "human-vs-ai"
+            task["task_spec"]["home_agent"] = {"kind": "human"}
+            task["task_spec"]["away_agent"] = {"kind": "predictive"}
+            task["agents"]["home"]["kind"] = "human"
+            task["agents"]["away"]["kind"] = "predictive"
+            task_path.write_text(json.dumps(task, sort_keys=True), encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "pass"
+            build_fixture(root)
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = VERIFIER.main(["--session-dir", str(root)])
+            self.assertEqual(code, 0, stdout.getvalue())
+            report = json.loads((root / "verification.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["verdict"], "PASS", report.get("failures"))
+            self.assertEqual(report["mode"], "human-vs-ai")
+            pads_check = next(
+                c for c in report["checks"] if c["id"] == "pads_active_and_isolated"
+            )
+            self.assertTrue(pads_check["ok"])
+            self.assertTrue(pads_check["metrics"]["session_human_ai"])
+            self.assertTrue(pads_check["metrics"]["home_active_seen"])
+            self.assertTrue(pads_check["metrics"]["away_active_seen"])
+            scorecard = report["gameplay_scorecard"]
+            self.assertEqual(scorecard["commands_by_side"]["away"], len(actions))
+            self.assertEqual(
+                scorecard["tier2"]["per_agent"]["away"]["kind"], "predictive"
+            )
+            primitives = report["control_scorecard"]["primitives"]
+            self.assertGreater(primitives["shoot"]["fired_by_team"]["away"], 0)
+            self.assertGreater(primitives["short_pass"]["fired_by_team"]["away"], 0)
+
+        for name, kwargs in (
+            ("no-human-ai", {"human_ai": False}),
+            ("no-away-active", {"away_active": False}),
+        ):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as td:
+                root = Path(td) / "fail"
+                build_fixture(root, **kwargs)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = VERIFIER.main(["--session-dir", str(root)])
+                self.assertEqual(code, 1, name)
+                report = json.loads(
+                    (root / "verification.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(report["verdict"], "FAIL")
+                self.assertIn("pads_active_and_isolated", report["failures"])
 
     def test_verify_cli_subcommand_and_explicit_spec(self):
         with tempfile.TemporaryDirectory() as td:

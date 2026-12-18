@@ -5,8 +5,9 @@ Python 3.9 standard library only. The wire protocol and BridgeConnection are
 loaded from scripts/gamepad-macos.py with runpy so the raw client stays in one
 place. A Pad owns one persistent AF_UNIX connection. Single-pad mode verifies
 that slot 1 is rejected (agent-cpu isolation); dual mode requires both slots 0
-and 1 on the same bridge. Every action always follows with an explicit neutral
-state, even on timeout or error.
+and 1 on the same bridge; human-ai mode verifies slot 0 is rejected and only
+bridges slot 1. Every action always follows with an explicit neutral state,
+even on timeout or error.
 """
 
 import math
@@ -175,11 +176,15 @@ def _validate_ttl_ms(ttl_ms):
     return ttl_ms
 
 
-def _validate_player(player, dual):
+def _validate_player(player, dual, human_ai=False):
     if isinstance(player, bool) or not isinstance(player, int):
         raise ValueError("player must be an integer slot")
     if player not in _PLAYERS:
         raise ValueError("unknown player slot: {}".format(player))
+    if human_ai:
+        if player != 1:
+            raise ValueError("player 0 is not allowed on a human-ai pad")
+        return player
     if player == 1 and not dual:
         raise ValueError("player 1 is not allowed on a single-slot pad")
     return player
@@ -215,6 +220,7 @@ class Pad:
         socket_path,
         dual=False,
         *,
+        human_ai=False,
         poll_interval=0.01,
         read_timeout=1.0,
         command_timeout=2.0
@@ -224,8 +230,13 @@ class Pad:
             raise ValueError("socket_path must be an absolute path")
         if not isinstance(dual, bool):
             raise ValueError("dual must be a boolean")
+        if not isinstance(human_ai, bool):
+            raise ValueError("human_ai must be a boolean")
+        if dual and human_ai:
+            raise ValueError("dual and human_ai are mutually exclusive")
         self.socket_path = path
         self.dual = dual
+        self.human_ai = human_ai
         self.poll_interval = _positive_finite("poll_interval", poll_interval)
         self.read_timeout = _positive_finite("read_timeout", read_timeout)
         self.command_timeout = _positive_finite("command_timeout", command_timeout)
@@ -233,6 +244,7 @@ class Pad:
         self._closed = False
         self._packets = {0: None, 1: None}
         self._may_be_held = {0: False, 1: False}
+        self._slot_0_rejected = False
         self._slot_1_rejected = False
 
         connection = BridgeConnection(path)
@@ -258,6 +270,47 @@ class Pad:
         return False
 
     def _verify_connection(self, connection):
+        if self.human_ai:
+            try:
+                status, player, _buttons, _packet = connection.command(
+                    build_request(COMMAND_PING, 0)
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    "could not verify slot 0 isolation: {}".format(exc)
+                ) from exc
+            if player != 0 or status != 6:
+                raise RuntimeError(
+                    "human-ai required: slot 0 probe returned status={} "
+                    "player={}".format(_status_name(status), player)
+                )
+            self._slot_0_rejected = True
+
+            try:
+                status, player, buttons, packet = connection.command(
+                    build_request(COMMAND_PING, 1)
+                )
+            except Exception as exc:
+                raise RuntimeError("slot 1 probe failed: {}".format(exc)) from exc
+            if status != 0 or player != 1:
+                raise RuntimeError(
+                    "slot 1 is not bridged: status={} player={}".format(
+                        _status_name(status), player
+                    )
+                )
+            if buttons:
+                try:
+                    status, player, buttons, packet = connection.command(
+                        _neutral_request(1)
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        "could not clear held buttons on slot 1: {}".format(exc)
+                    ) from exc
+                if status != 0 or player != 1 or buttons != 0:
+                    raise RuntimeError("could not clear held buttons on slot 1")
+            return {1: packet}
+
         if self.dual:
             packets = {}
             for player in _PLAYERS:
@@ -858,7 +911,7 @@ class Pad:
             spec = _validate_action(
                 buttons, hold_ms, lx, ly, rx, ry, lt, rt
             )
-            player = _validate_player(player, self.dual)
+            player = _validate_player(player, self.dual, self.human_ai)
         except ValueError as exc:
             safe_player = (
                 player
@@ -1047,6 +1100,102 @@ class Pad:
         result["ok"] = True
         return result
 
+    def _stream_one_failure(self, message, ttl_ms, player):
+        ttl_value = (
+            ttl_ms
+            if isinstance(ttl_ms, int) and not isinstance(ttl_ms, bool)
+            else None
+        )
+        player_value = (
+            player
+            if isinstance(player, int) and not isinstance(player, bool)
+            else None
+        )
+        return {
+            "ok": False,
+            "player": player_value,
+            "ack_packet": None,
+            "packet": None,
+            "ttl_ms": ttl_value,
+            "error": message,
+        }
+
+    def stream_one(self, action, ttl_ms=350, player=1, timeout=None):
+        """Send a lease-refreshed state for one bridged slot."""
+        errors = []
+        spec = None
+        try:
+            spec = _validate_action_dict(action, "stream")
+        except ValueError as exc:
+            errors.append(str(exc))
+        try:
+            ttl_ms = _validate_ttl_ms(ttl_ms)
+        except ValueError as exc:
+            errors.append(str(exc))
+        validated_timeout = timeout
+        if timeout is not None:
+            try:
+                validated_timeout = _positive_finite("timeout", timeout)
+            except ValueError as exc:
+                errors.append(str(exc))
+        try:
+            player = _validate_player(player, self.dual, self.human_ai)
+        except ValueError as exc:
+            errors.append(str(exc))
+        if errors:
+            return self._stream_one_failure("; ".join(errors), ttl_ms, player)
+        if self._closed:
+            return self._stream_one_failure("pad is closed", ttl_ms, player)
+        if self._connection is None:
+            return self._stream_one_failure(
+                "bridge connection is not available", ttl_ms, player
+            )
+        result = {
+            "ok": False,
+            "player": player,
+            "ack_packet": None,
+            "packet": None,
+            "ttl_ms": ttl_ms,
+            "error": None,
+        }
+        try:
+            raw = spec["raw"]
+            request = build_request(
+                COMMAND_SET_STATE,
+                player,
+                spec["mask"],
+                raw["lt"],
+                raw["rt"],
+                raw["lx"],
+                raw["ly"],
+                raw["rx"],
+                raw["ry"],
+                ttl_ms,
+            )
+            self._may_be_held[player] = bool(spec["non_neutral"])
+            response = self._send(request)
+            _buttons, ack_packet = self._check_response(
+                response,
+                "stream",
+                expected_buttons=spec["mask"],
+                player=player,
+            )
+            self._packets[player] = ack_packet
+            result["ack_packet"] = ack_packet
+            result["packet"] = ack_packet
+        except (PadConnectionError, _BridgeError) as exc:
+            result["error"] = str(exc)
+        except Exception as exc:
+            result["error"] = "{}: {}".format(type(exc).__name__, exc)
+        if result["error"] is not None:
+            try:
+                self.release_all(timeout=validated_timeout)
+            except Exception:
+                pass
+            return result
+        result["ok"] = True
+        return result
+
     def _release_side(self, player):
         return {
             "player": player,
@@ -1060,12 +1209,15 @@ class Pad:
 
     def release_all(self, timeout=None):
         """Send explicit neutral states and confirm ack plus neutral GET."""
-        sides = {0: self._release_side(0)}
-        if self.dual:
-            sides[1] = self._release_side(1)
+        if self.human_ai:
+            sides = {1: self._release_side(1)}
+        else:
+            sides = {0: self._release_side(0)}
+            if self.dual:
+                sides[1] = self._release_side(1)
         result = {
             "ok": False,
-            "first": sides[0],
+            "first": sides.get(0),
             "second": sides.get(1),
             "error": None,
         }
@@ -1168,16 +1320,23 @@ class Pad:
         connection = self._connection
         self._connection = None
         if connection is None:
-            self._may_be_held = {0: False, 1: False}
+            if self.human_ai:
+                self._may_be_held[1] = False
+            else:
+                self._may_be_held = {0: False, 1: False}
             return
-        for player in _PLAYERS:
+        players = (1,) if self.human_ai else _PLAYERS
+        for player in players:
             if not self._may_be_held[player]:
                 continue
             try:
                 connection.command(_neutral_request(player))
             except Exception:
                 pass
-        self._may_be_held = {0: False, 1: False}
+        if self.human_ai:
+            self._may_be_held[1] = False
+        else:
+            self._may_be_held = {0: False, 1: False}
         try:
             connection.close()
         except Exception:

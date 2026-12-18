@@ -94,6 +94,32 @@ Live isolated verification (`20261218-190509-1437ae`, see
   `has_control` gate in `TwoTierAgent` when `decision2` selects defensive
   intents (currently 225/336 rejections were defensive-state `has_control < 0.5`).
 
+- **Live model-vs-model duels, batched micro-plans, `human-vs-ai`, and Live HUD**
+  (see [sanitized record](evidence/20261219-harbor-deepseek-and-microplans.json)):
+  - Added conditional 1–4 step micro-plans (`steps`, `until`, `if`/`else`,
+    `cancel_on`, teammate actor-switch continuity, `MAX_INTENT_TTL_MS=3000`),
+    `fallback_mode="minimal"`, bounded 5-event `TacticalMemory`, OpenCode
+    Inference API `reasoning_effort="none"` (`deepseek-v4.1-flash-fast`
+    486–987 ms vs ~2.8 s default), offline replay benchmark
+    `scripts/bench-microplan-harness.py` (600 ms RTT: `46.5%` vs `20.4%`
+    model-controlled ticks, −38% calls), `--full-match` halftime auto-resume,
+    `--human-ai` mode across `pad.py`/`session.py`/`restreet.py`/`restreet-task.py`
+    (Pad 0 human keyboard/gamepad, Pad 1 AI via `stream_one`), and real-time
+    SSE dashboard `scripts/restreet-live-hud.py` (16/16 tests).
+  - Four additional consecutive zero-touch Harbor matches (`6/6` total `PASS`,
+    `0` provisioning retries each):
+    - `gemini-decision-2` vs `gemini-decision-2` (`6c174b`): **0–1**,
+      `$0.0151` combined, 34.33 FPS, `85.7%` vs `66.7%` passes.
+    - `DeepSeek V4.1 Flash Fast` vs `DeepSeek V4.1 Flash Fast` (`fbef1f`,
+      single-step schema): **2–1**, 110/110 HTTP 200 (`0` 429s), RTT p50 691 ms,
+      31.61 FPS.
+    - `gemini-decision-2` vs `DeepSeek` single-step (`926bb3`): **1–1**
+      (`plans_accepted=0`, `model_controlled_pct=12.87%` on DeepSeek).
+    - `gemini-decision-2` vs `DeepSeek` mandatory batched `"steps"` (`2c8cbd`):
+      **1–2** (DeepSeek Away win; `plans_accepted=26/26`,
+      `plan_steps_executed=33`, `plan_branches_taken=15`, `13.65` vs `10.06`
+      controlled ticks/plan, −18% calls).
+
 - **Zero-touch paired side-swapped Harbor benchmark (`N=2`, see
   [sanitized record](evidence/20261219-harbor-paired-decision2-vs-predictive.json)):**
   Added `tasks/*.json` specs, `scripts/restreet-bench-suite.py`, `min_call_interval_s`

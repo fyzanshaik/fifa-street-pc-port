@@ -1,0 +1,455 @@
+{
+  "date": "2026-12-19",
+  "matches": [
+    {
+      "active_seconds": 179.52,
+      "agents": {
+        "away": {
+          "kind": "decision2",
+          "model": "gemini-decision-2",
+          "tier1": {
+            "fallback_ticks": 2731,
+            "model_controlled_pct": null,
+            "model_controlled_ticks": null,
+            "ticks": 3088
+          },
+          "tier2": {
+            "accept_rate": 0.5244,
+            "accepted": 43,
+            "calls": 82,
+            "drop_reasons": {
+              "actor_changed": 6,
+              "expired": 2,
+              "http_429": 11,
+              "illegal_intent": 6,
+              "no_control": 1,
+              "turnover": 13
+            },
+            "estimated_cost_usd": 0.0071964,
+            "plan_branches_taken": null,
+            "plan_steps_executed": null,
+            "plans_accepted": null,
+            "responses": 82,
+            "rtt_p50_ms": 379.689,
+            "rtt_p95_ms": 583.64
+          }
+        },
+        "home": {
+          "kind": "decision2",
+          "model": "gemini-decision-2",
+          "tier1": {
+            "fallback_ticks": 2685,
+            "model_controlled_pct": null,
+            "model_controlled_ticks": null,
+            "ticks": 3088
+          },
+          "tier2": {
+            "accept_rate": 0.5517,
+            "accepted": 48,
+            "calls": 87,
+            "drop_reasons": {
+              "actor_changed": 9,
+              "expired": 1,
+              "http_429": 10,
+              "illegal_intent": 4,
+              "no_control": 1,
+              "turnover": 14
+            },
+            "estimated_cost_usd": 0.0078912,
+            "plan_branches_taken": null,
+            "plan_steps_executed": null,
+            "plans_accepted": null,
+            "responses": 87,
+            "rtt_p50_ms": 365.686,
+            "rtt_p95_ms": 564.762
+          }
+        }
+      },
+      "checks": "10/10",
+      "fps": 34.334,
+      "label": "decision2_vs_decision2",
+      "passes": {
+        "away": {
+          "attempted": 15,
+          "completed": 10,
+          "completion_pct": 66.67
+        },
+        "home": {
+          "attempted": 14,
+          "completed": 12,
+          "completion_pct": 85.71
+        }
+      },
+      "possession_pct": {
+        "away": 48.77,
+        "home": 51.23
+      },
+      "provisioning_retries": 0,
+      "repeated_present_ratio": 0.0003,
+      "score": {
+        "away": 1,
+        "home": 0
+      },
+      "session_id": "20261218-200057-6c174b",
+      "shots": {
+        "confirmed": {
+          "away": 13,
+          "home": 19
+        },
+        "fired": {
+          "away": 22,
+          "home": 27
+        }
+      },
+      "tackles": {
+        "confirmed": {
+          "away": 33,
+          "home": 34
+        },
+        "fired": {
+          "away": 34,
+          "home": 35
+        }
+      },
+      "task_id": "ai-vs-ai-decision2-vs-decision2",
+      "verdict": "PASS",
+      "winner": "away"
+    },
+    {
+      "active_seconds": 179.517,
+      "agents": {
+        "away": {
+          "kind": "llm",
+          "model": "deepseek-v4.1-flash-fast",
+          "tier1": {
+            "fallback_ticks": 2087,
+            "model_controlled_pct": 8.55,
+            "model_controlled_ticks": 195,
+            "ticks": 2282
+          },
+          "tier2": {
+            "accept_rate": 0.4038,
+            "accepted": 21,
+            "calls": 52,
+            "drop_reasons": {
+              "actor_changed": 13,
+              "expired": 4,
+              "illegal_intent": 5,
+              "turnover": 9
+            },
+            "estimated_cost_usd": 0.03269434,
+            "plan_branches_taken": 0,
+            "plan_steps_executed": 0,
+            "plans_accepted": 0,
+            "responses": 52,
+            "rtt_p50_ms": 695.471,
+            "rtt_p95_ms": 2178.889
+          }
+        },
+        "home": {
+          "kind": "llm",
+          "model": "deepseek-v4.1-flash-fast",
+          "tier1": {
+            "fallback_ticks": 1979,
+            "model_controlled_pct": 13.28,
+            "model_controlled_ticks": 303,
+            "ticks": 2282
+          },
+          "tier2": {
+            "accept_rate": 0.5345,
+            "accepted": 31,
+            "calls": 58,
+            "drop_reasons": {
+              "actor_changed": 4,
+              "expired": 1,
+              "illegal_intent": 7,
+              "invalid_if_closed": 1,
+              "turnover": 14
+            },
+            "estimated_cost_usd": 0.03642859,
+            "plan_branches_taken": 0,
+            "plan_steps_executed": 0,
+            "plans_accepted": 0,
+            "responses": 58,
+            "rtt_p50_ms": 691.318,
+            "rtt_p95_ms": 904.096
+          }
+        }
+      },
+      "checks": "10/10",
+      "fps": 31.608,
+      "label": "deepseek_vs_deepseek_single",
+      "passes": {
+        "away": {
+          "attempted": 15,
+          "completed": 10,
+          "completion_pct": 66.67
+        },
+        "home": {
+          "attempted": 11,
+          "completed": 8,
+          "completion_pct": 72.73
+        }
+      },
+      "possession_pct": {
+        "away": 43.87,
+        "home": 56.13
+      },
+      "provisioning_retries": 0,
+      "repeated_present_ratio": 0.0011,
+      "score": {
+        "away": 1,
+        "home": 2
+      },
+      "session_id": "20261218-204340-fbef1f",
+      "shots": {
+        "confirmed": {
+          "away": 8,
+          "home": 5
+        },
+        "fired": {
+          "away": 12,
+          "home": 13
+        }
+      },
+      "tackles": {
+        "confirmed": {
+          "away": 28,
+          "home": 23
+        },
+        "fired": {
+          "away": 31,
+          "home": 23
+        }
+      },
+      "task_id": "ai-vs-ai-opencode-deepseek-vs-deepseek",
+      "verdict": "PASS",
+      "winner": "home"
+    },
+    {
+      "active_seconds": 179.529,
+      "agents": {
+        "away": {
+          "kind": "llm",
+          "model": "deepseek-v4.1-flash-fast",
+          "tier1": {
+            "fallback_ticks": 2382,
+            "model_controlled_pct": 12.87,
+            "model_controlled_ticks": 352,
+            "ticks": 2734
+          },
+          "tier2": {
+            "accept_rate": 0.5224,
+            "accepted": 35,
+            "calls": 67,
+            "drop_reasons": {
+              "actor_changed": 10,
+              "expired": 2,
+              "illegal_intent": 4,
+              "invalid_if_closed": 1,
+              "turnover": 15
+            },
+            "estimated_cost_usd": 0.04208612,
+            "plan_branches_taken": 0,
+            "plan_steps_executed": 0,
+            "plans_accepted": 0,
+            "responses": 67,
+            "rtt_p50_ms": 696.402,
+            "rtt_p95_ms": 1186.082
+          }
+        },
+        "home": {
+          "kind": "decision2",
+          "model": "gemini-decision-2",
+          "tier1": {
+            "fallback_ticks": 2022,
+            "model_controlled_pct": 26.04,
+            "model_controlled_ticks": 712,
+            "ticks": 2734
+          },
+          "tier2": {
+            "accept_rate": 0.6493,
+            "accepted": 87,
+            "calls": 134,
+            "drop_reasons": {
+              "actor_changed": 11,
+              "expired": 1,
+              "http_429": 3,
+              "illegal_intent": 8,
+              "no_control": 1,
+              "turnover": 23
+            },
+            "estimated_cost_usd": 0.0136563,
+            "plan_branches_taken": 0,
+            "plan_steps_executed": 0,
+            "plans_accepted": 0,
+            "responses": 134,
+            "rtt_p50_ms": 385.737,
+            "rtt_p95_ms": 629.246
+          }
+        }
+      },
+      "checks": "10/10",
+      "fps": 30.763,
+      "label": "decision2_vs_deepseek_single",
+      "passes": {
+        "away": {
+          "attempted": 15,
+          "completed": 11,
+          "completion_pct": 73.33
+        },
+        "home": {
+          "attempted": 13,
+          "completed": 8,
+          "completion_pct": 61.54
+        }
+      },
+      "possession_pct": {
+        "away": 48.9,
+        "home": 51.1
+      },
+      "provisioning_retries": 0,
+      "repeated_present_ratio": 0.0005,
+      "score": {
+        "away": 1,
+        "home": 1
+      },
+      "session_id": "20261218-204827-926bb3",
+      "shots": {
+        "confirmed": {
+          "away": 15,
+          "home": 11
+        },
+        "fired": {
+          "away": 18,
+          "home": 11
+        }
+      },
+      "tackles": {
+        "confirmed": {
+          "away": 18,
+          "home": 20
+        },
+        "fired": {
+          "away": 18,
+          "home": 24
+        }
+      },
+      "task_id": "ai-vs-ai-decision2-vs-opencode-deepseek",
+      "verdict": "PASS",
+      "winner": "draw"
+    },
+    {
+      "active_seconds": 179.515,
+      "agents": {
+        "away": {
+          "kind": "llm",
+          "model": "deepseek-v4.1-flash-fast",
+          "tier1": {
+            "fallback_ticks": 2130,
+            "model_controlled_pct": 14.29,
+            "model_controlled_ticks": 355,
+            "ticks": 2485
+          },
+          "tier2": {
+            "accept_rate": 0.4727,
+            "accepted": 26,
+            "calls": 55,
+            "drop_reasons": {
+              "actor_changed": 7,
+              "expired": 5,
+              "illegal_intent": 4,
+              "invalid_condition": 3,
+              "invalid_intent": 1,
+              "turnover": 9
+            },
+            "estimated_cost_usd": 0.04129928,
+            "plan_branches_taken": 15,
+            "plan_steps_executed": 33,
+            "plans_accepted": 26,
+            "responses": 55,
+            "rtt_p50_ms": 790.435,
+            "rtt_p95_ms": 4774.145
+          }
+        },
+        "home": {
+          "kind": "decision2",
+          "model": "gemini-decision-2",
+          "tier1": {
+            "fallback_ticks": 1836,
+            "model_controlled_pct": 26.12,
+            "model_controlled_ticks": 649,
+            "ticks": 2485
+          },
+          "tier2": {
+            "accept_rate": 0.5725,
+            "accepted": 75,
+            "calls": 132,
+            "drop_reasons": {
+              "actor_changed": 11,
+              "illegal_intent": 12,
+              "no_control": 8,
+              "turnover": 25
+            },
+            "estimated_cost_usd": 0.013585,
+            "plan_branches_taken": 0,
+            "plan_steps_executed": 0,
+            "plans_accepted": 0,
+            "responses": 131,
+            "rtt_p50_ms": 371.679,
+            "rtt_p95_ms": 486.021
+          }
+        }
+      },
+      "checks": "10/10",
+      "fps": 29.754,
+      "label": "decision2_vs_deepseek_microplans",
+      "passes": {
+        "away": {
+          "attempted": 12,
+          "completed": 9,
+          "completion_pct": 75.0
+        },
+        "home": {
+          "attempted": 12,
+          "completed": 9,
+          "completion_pct": 75.0
+        }
+      },
+      "possession_pct": {
+        "away": 47.77,
+        "home": 52.23
+      },
+      "provisioning_retries": 0,
+      "repeated_present_ratio": 0.0019,
+      "score": {
+        "away": 2,
+        "home": 1
+      },
+      "session_id": "20261218-211443-2c8cbd",
+      "shots": {
+        "confirmed": {
+          "away": 12,
+          "home": 14
+        },
+        "fired": {
+          "away": 17,
+          "home": 16
+        }
+      },
+      "tackles": {
+        "confirmed": {
+          "away": 28,
+          "home": 19
+        },
+        "fired": {
+          "away": 33,
+          "home": 22
+        }
+      },
+      "task_id": "ai-vs-ai-decision2-vs-opencode-deepseek",
+      "verdict": "PASS",
+      "winner": "away"
+    }
+  ]
+}

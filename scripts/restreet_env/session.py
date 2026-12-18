@@ -270,8 +270,10 @@ def sanitized_environment(base=None):
 
 
 def build_game_environment(session, frames, pad_socket, preset, base=None,
-                           telemetry=False, dual=False):
+                           telemetry=False, dual=False, human_ai=False):
     validate_preset(preset)
+    if dual and human_ai:
+        raise SessionError("dual and human_ai are mutually exclusive")
     env = sanitized_environment(base)
     session = Path(session)
     xdg = session / "xdg"
@@ -279,7 +281,8 @@ def build_game_environment(session, frames, pad_socket, preset, base=None,
         "RESTREET_CAPTURE_DIR": str(frames),
         "RESTREET_CAPTURE_INTERVAL_MS": str(CAPTURE_INTERVAL_MS),
         "RESTREET_CAPTURE_ALLOW_PAUSE": "1",
-        "RESTREET_CONTROL_MODE": "ai-ai" if dual else "agent-cpu",
+        "RESTREET_CONTROL_MODE": (
+            "human-ai" if human_ai else ("ai-ai" if dual else "agent-cpu")),
         "RESTREET_CONTROL_SOCKET": str(pad_socket),
         "XDG_DATA_HOME": str(xdg),
         "XDG_CONFIG_HOME": str(xdg / "config"),
@@ -314,8 +317,12 @@ def prepare_bundle(app, socket_dir):
     return copy / "Contents/MacOS/fifastreet", (app / "Contents/MacOS/GameData").resolve()
 
 
-def create_pad(socket_path, dual=False):
+def create_pad(socket_path, dual=False, human_ai=False):
     from restreet_env.pad import Pad
+    if dual and human_ai:
+        raise SessionError("dual and human_ai are mutually exclusive")
+    if human_ai:
+        return Pad(socket_path, human_ai=True)
     if dual:
         return Pad(socket_path, dual=True)
     return Pad(socket_path)
@@ -847,7 +854,9 @@ def _stdin_should_monitor():
 class SessionSupervisor:
     def __init__(self, session_id, session_path, preset, seconds, game, pad=None,
                  deadline_mono=None, deadline_unix=None, started_mono=None,
-                 action_log=None, dual=False):
+                 action_log=None, dual=False, human_ai=False):
+        if dual and human_ai:
+            raise SessionError("dual and human_ai are mutually exclusive")
         self.session_id = session_id
         self.session_path = Path(session_path)
         self.preset = preset
@@ -855,6 +864,7 @@ class SessionSupervisor:
         self.game = game
         self.pad = pad
         self.dual = bool(dual)
+        self.human_ai = bool(human_ai)
         now = monotonic()
         self.started_mono = now if started_mono is None else started_mono
         self.deadline_mono = now + seconds if deadline_mono is None else deadline_mono
@@ -987,6 +997,30 @@ class SessionSupervisor:
                     {"ok": False, "error": str(exc)})
                 raise
             return self.stream_pair(first, second, ttl_ms)
+        if command == "stream_one":
+            if "action" in request:
+                if set(request) - {"cmd", "player", "ttl_ms", "action"}:
+                    raise SessionError("unexpected control field")
+                fields = request.get("action")
+                if not isinstance(fields, dict):
+                    raise SessionError("stream_one action must be an object")
+            else:
+                if set(request) - (set(ACTION_FIELDS) | {"cmd", "player", "ttl_ms"}):
+                    raise SessionError("unexpected control field")
+                fields = {key: value for key, value in request.items()
+                          if key not in ("cmd", "player", "ttl_ms")}
+            ttl_raw = request.get("ttl_ms", DEFAULT_TTL_MS)
+            player_raw = request.get("player", 1)
+            try:
+                ttl_ms = validate_ttl_ms(ttl_raw)
+                player = validate_player(player_raw)
+                action = normalize_action_fields(fields)
+            except SessionError as exc:
+                self._record_stream_one_action(
+                    fields, player_raw, ttl_raw,
+                    {"ok": False, "error": str(exc)})
+                raise
+            return self.stream_one(action, player, ttl_ms)
         if command == "release_all":
             if set(request) != {"cmd"}:
                 raise SessionError("unexpected control field")
@@ -998,7 +1032,10 @@ class SessionSupervisor:
             stopping, reason = self._stopping, self._stop_reason
         if self.pad is None:
             return "pad not ready"
-        if player != 0 and not self.dual:
+        if self.human_ai:
+            if player != 1:
+                return "human-ai sessions only allow player 1"
+        elif player != 0 and not self.dual:
             return "player 1 requires a dual session"
         if stopping:
             return f"session is stopping ({reason or 'requested'})"
@@ -1085,6 +1122,29 @@ class SessionSupervisor:
             if not isinstance(result, dict):
                 result = {"ok": False, "error": "invalid pad response"}
             self._record_stream_action(first, second, ttl_ms, result)
+            return result
+
+    def stream_one(self, action, player=1, ttl_ms=DEFAULT_TTL_MS):
+        with self._action_lock:
+            try:
+                player = validate_player(player)
+            except SessionError as exc:
+                result = {"ok": False, "error": str(exc)}
+                self._record_stream_one_action(action, player, ttl_ms, result)
+                return result
+            error = self._check_live(ttl_ms, player)
+            if error is not None:
+                result = {"ok": False, "error": error}
+                self._record_stream_one_action(action, player, ttl_ms, result)
+                return result
+            try:
+                result = self.pad.stream_one(
+                    action, ttl_ms=ttl_ms, player=player)
+            except Exception as exc:
+                result = {"ok": False, "error": f"pad error: {exc}"}
+            if not isinstance(result, dict):
+                result = {"ok": False, "error": "invalid pad response"}
+            self._record_stream_one_action(action, player, ttl_ms, result)
             return result
 
     def release_all(self):
@@ -1184,6 +1244,36 @@ class SessionSupervisor:
                 entry["error"] = error[:512]
         self._write_action_entry(entry)
 
+    def _record_stream_one_action(self, action, player, ttl_ms, result):
+        entry = {
+            "time": round(wall_time(), 3),
+            "session_id": self.session_id,
+            "player": (
+                player
+                if isinstance(player, int) and not isinstance(player, bool)
+                else None
+            ),
+            "ttl_ms": (
+                ttl_ms
+                if isinstance(ttl_ms, int) and not isinstance(ttl_ms, bool)
+                else None
+            ),
+        }
+        if isinstance(action, dict):
+            for key in ACTION_FIELDS:
+                if key in action:
+                    entry[key] = action[key]
+        if isinstance(result, dict):
+            for key in ("ack_packet", "packet"):
+                if key in result:
+                    entry[key] = result[key]
+        entry["ok"] = isinstance(result, dict) and result.get("ok") is True
+        if not entry["ok"] and isinstance(result, dict):
+            error = result.get("error")
+            if isinstance(error, str):
+                entry["error"] = error[:512]
+        self._write_action_entry(entry)
+
     def _record_release_action(self, result):
         entry = {
             "time": round(wall_time(), 3),
@@ -1218,7 +1308,7 @@ class SessionSupervisor:
             "remaining_seconds": round(max(0.0, remaining), 3),
             "action_remaining_seconds": round(max(0.0, action_remaining), 3),
             "deadline_unix": self.deadline_unix, "pad_ready": self.pad is not None,
-            "dual": self.dual,
+            "dual": self.dual, "human_ai": self.human_ai,
             "child_pid": getattr(self.game, "pid", None), "exit_code": child_rc,
             "actions": actions,
         }
@@ -1253,7 +1343,9 @@ class SessionSupervisor:
                 self.request_stop("bridge_unavailable")
                 return self._finish_stop(error=detail, reason="bridge_unavailable")
             try:
-                if self.dual:
+                if self.human_ai:
+                    self.pad = create_pad(str(socket_path), human_ai=True)
+                elif self.dual:
                     self.pad = create_pad(str(socket_path), dual=True)
                 else:
                     self.pad = create_pad(str(socket_path))
@@ -1315,10 +1407,12 @@ class SessionSupervisor:
 
 
 def start_session(seconds, app=None, preset="normal", output=None, telemetry=False,
-                  perf_diag=False, dual=False, sync_timing=False,
+                  perf_diag=False, dual=False, human_ai=False, sync_timing=False,
                   spin_sleep=False, readback_resolve=None):
     seconds = validate_seconds(seconds)
     preset = validate_preset(preset)
+    if dual and human_ai:
+        raise SessionError("dual and human_ai are mutually exclusive")
     if readback_resolve is not None and readback_resolve not in ("full", "some", "fast"):
         raise SessionError("readback_resolve must be 'full', 'some', or 'fast'")
     lock_fd = acquire_start_lock()
@@ -1326,7 +1420,7 @@ def start_session(seconds, app=None, preset="normal", output=None, telemetry=Fal
         return _start_session_locked(
             seconds, app, preset, output, telemetry, perf_diag, dual,
             sync_timing=sync_timing, spin_sleep=spin_sleep,
-            readback_resolve=readback_resolve)
+            readback_resolve=readback_resolve, human_ai=human_ai)
     finally:
         release_start_lock(lock_fd)
 
@@ -1337,7 +1431,10 @@ def _announce(output, payload):
 
 def _start_session_locked(seconds, app, preset, output, telemetry=False,
                           perf_diag=False, dual=False, sync_timing=False,
-                          spin_sleep=False, readback_resolve=None):
+                          spin_sleep=False, readback_resolve=None,
+                          human_ai=False):
+    if dual and human_ai:
+        raise SessionError("dual and human_ai are mutually exclusive")
     if sync_timing and not perf_diag:
         raise SessionError("sync_timing requires perf_diag")
     if readback_resolve is not None and readback_resolve not in ("full", "some", "fast"):
@@ -1373,7 +1470,7 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False,
         binary, data_root = prepare_bundle(app_path, socket_dir)
         environment = build_game_environment(
             session_path, frames, pad_socket, preset, telemetry=telemetry,
-            dual=dual)
+            dual=dual, human_ai=human_ai)
         arguments = build_game_arguments(binary, data_root, session_path)
         if perf_diag:
             environment["RESTREET_PERF_DIAG"] = str(session_path / "runtime.jsonl")
@@ -1393,7 +1490,7 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False,
         supervisor = SessionSupervisor(
             session_id, session_path, preset, seconds, game, None,
             deadline_mono, deadline_unix, started_mono=started_mono,
-            action_log=action_log, dual=dual)
+            action_log=action_log, dual=dual, human_ai=human_ai)
         supervisor.install_signals()
         endpoint = ControlEndpoint(control_path, supervisor.handle_control)
         endpoint.start()
@@ -1410,6 +1507,7 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False,
             "telemetry": bool(telemetry), "perf_diag": bool(perf_diag),
             "sync_timing": bool(sync_timing), "spin_sleep": bool(spin_sleep),
             "readback_resolve": readback_resolve, "dual": bool(dual),
+            "human_ai": bool(human_ai),
             "control_socket": str(control_path),
         })
         initial = supervisor.wait_for_bridge(
@@ -1419,7 +1517,8 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False,
             _announce(output, {
                 "ok": True, "session_id": session_id, "preset": preset,
                 "seconds": seconds, "deadline_unix": deadline_unix,
-                "telemetry": bool(telemetry), "dual": bool(dual)})
+                "telemetry": bool(telemetry), "dual": bool(dual),
+                "human_ai": bool(human_ai)})
             announced = True
             result = supervisor.supervise()
         else:
