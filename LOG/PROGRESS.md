@@ -29,6 +29,185 @@ main-menu measurements are about 25 new displayed outputs/s, not proof of 60 FPS
 or a measurement of simulation tick rate. Good gameplay is a human observation,
 not an unattended full-match regression suite.
 
+## December 19 — Harbor-style AI-vs-AI match task, full football control verification & live Decision-2 match
+
+Problem: The prior Python daemon restricted agents to basic movement, sprint,
+and `A`/`B` taps, leaving most FIFA Street Xbox 360 controls (`X`, `Y`, `LB`,
+`RB`, `LT`, `RX/RY` right-stick skills, `DPad` tactics, charged shots/passes)
+unexposed and unverified in-game. In addition, menus should be provisioned
+deterministically with identical teams (zero AI calls), with agents warmed up
+at kickoff and graded afterward by an immutable post-match verifier (Harbor
+task pattern).
+
+Implemented (`scripts/`):
+- **Full football action compiler & verifier**
+  (`scripts/restreet_env/football_actions.py`, `scripts/test-football-actions.py`,
+  35/35 tests, `67.8 µs/tick` across 15,679 trace samples): exposes all 24
+  semantic FIFA Street actions (movement, sprint, `LT` Street Ball Control,
+  charged `A`/`Y`/`X`/`LB+A` short/through/lob/flair/give-and-go passes,
+  charged `B`/`LB+B` shots, `RB` flick-up, heading-relative `RX/RY` skill arcs,
+  `LT` jockey, `A`/`LT+RT` contain, `X` tackle, `LB` switch defender, `Y`
+  keeper rush, `DPad` tactics), persistent 5-role recognition
+  (`GK/FIXO/LW/RW/PIVOT`), kickoff warm-up prompt generator, and empirical
+  telemetry verifier.
+- **Deterministic zero-AI match provisioner**
+  (`scripts/restreet_env/match_provisioner.py`, `scripts/restreet-setup-match.py`,
+  `scripts/test-setup-match.py`, 22/22 tests): drives identical-team `ai-vs-ai`
+  (Pad 0 Home + Pad 1 Away, failing loudly if `active[1] < 0`) and `ai-vs-cpu`
+  using coarse perceptual frame signatures and pitch telemetry gates with zero
+  LLM calls.
+- **Harbor task runner & standalone post-match verifier**
+  (`scripts/restreet_env/match_task.py`, `scripts/restreet-task.py`,
+  `scripts/verify-match-task.py`, `scripts/test-match-task.py`, 26/26 tests):
+  supports `MatchTaskSpec`, kickoff warm-up prompt, non-blocking async Tier 2
+  (`decision2` keepalive HTTPS and OpenAI-compatible `llm` / DeepSeek) over
+  20 Hz Tier 1 control, automatic post-goal `phase == 2` kickoff nudging, and
+  deterministic post-match `verification.json` grading.
+
+Live isolated verification (`20261218-190509-1437ae`, see
+[sanitized record](evidence/20261219-harbor-live-controls-vs-decision2.json)):
+- Identical teams (`Chicago Fire` vs `Chicago Fire`), both virtual pads active
+  (`active=[3, 9]` / `[4, 8]`), Home=`control_showcase` vs Away=live
+  `gemini-decision-2` (`--readback-resolve fast`), 153.65 s active play,
+  1,643 paired commands, exit 0 (`forced_stop=false`, `release_all_ok=true`).
+- **Harbor Verifier verdict: `PASS` (`10/10` required checks passed).**
+- **Empirical live control verification (`10/10` required families, `20/21` total):**
+  `movement` 30/30, `sprint` 30/30, `street_control` (`LT`) 15/30,
+  `short_pass` (`A`) 30/42, `through_pass` (`Y`) 22/30, `lob_pass` (`X`) 23/30,
+  `flair_pass` (`LB+A`) 24/30, `give_and_go` 22/30, `shoot` (`B`) 26/57,
+  `flair_shot` (`LB+B`) 8/29, `flick_up` (`RB`) 13/29, `skills` (`RX/RY`) 23/58,
+  `jockey` (`LT`) 29/29, `contain` 29/29, `standing_tackle` (`X`) 25/43,
+  `switch_defender` (`LB`) 21/29, `rush_keeper` (`Y`) 29/29, `tactics` (`DPad`)
+  116/116.
+- **Live `gemini-decision-2` AI-vs-AI metrics:** Away (`decision2`) won **2–0**
+  with 63.07% possession, 3/5 passes, 18 confirmed shots, 14 confirmed tackles;
+  **372 live calls / 370 responses**, **keepalive RTT p50 = `105.32 ms`** (p95
+  `483.12 ms`), `0` output tokens, **`$0.0155` total cost**; persistent Unix IPC
+  p50 = **`0.464 ms`** (p95 `0.715 ms`), decision gap p50 = `56.26 ms` (max
+  `63.12 ms`); host cadence **`36.172 new outputs/s`**, **`0.0%` repeated
+  presents**, `0` present timeouts, `CPU p50 = 75.0%`.
+- **Two live bugs caught and fixed immediately:** (1) exact RGB checksum in
+  `frame_signature` let the EA intro video trigger `title_start` 1 step early —
+  switched live transition signatures to coarse perceptual `grid_hash`/`roi_hash`;
+  (2) post-goal `phase == 2` kickoff pauses — added automatic `phase == 2`
+  kickoff nudging to `restreet-task.py`. Next tuning item: relax the
+  `has_control` gate in `TwoTierAgent` when `decision2` selects defensive
+  intents (currently 225/336 rejections were defensive-state `has_control < 0.5`).
+
+- **Zero-touch paired side-swapped Harbor benchmark (`N=2`, see
+  [sanitized record](evidence/20261219-harbor-paired-decision2-vs-predictive.json)):**
+  Added `tasks/*.json` specs, `scripts/restreet-bench-suite.py`, `min_call_interval_s`
+  + HTTP 429 exponential backoff in `match_task.py`, and deterministic top-right
+  EA-offline-banner detection in `match_provisioner.py`. Executed two back-to-back
+  zero-touch runs (`restreet-bench-suite.py`, 0 manual inputs, 0 AI calls in
+  setup, `0` provisioning retries in both runs, `active=[4, 9]` identical `CHI`
+  vs `CHI`):
+  - Match 1 (`20261218-194254-d6a7ba`): Home=`gemini-decision-2` **2–0**
+    Away=`predictive` (`PASS 10/10`, 179.52 s active, 2,763 cmds, max gap
+    57.32 ms, IPC p50 0.478 ms, 34.52 FPS, `accept_rate=58.52%`, 3 HTTP 429s,
+    `$0.0134`, passes `83.3%` vs `62.5%`).
+  - Match 2 (`20261218-194754-17aa4a`, side-swapped): Home=`predictive` **1–0**
+    Away=`gemini-decision-2` (`PASS 10/10`, 170.91 s active, 2,754 cmds, max gap
+    60.29 ms, IPC p50 0.523 ms, 33.14 FPS, `accept_rate=63.70%`, 4 HTTP 429s,
+    `$0.0132`, passes `75.0%` vs `80.0%`).
+  - Aggregate (`N=2` paired): **`gemini-decision-2` 2–1 `predictive`** (+1 GD),
+    pass completion **`81.48%` (22/27)** vs **`68.75%` (22/32)**, total API cost
+    **`$0.0265`** across both matches. Note: both matches were won by Home
+    (illustrating why paired side-swapped design and `N >= 10` matches are
+    required for statistical significance).
+
+## December 18 — v2 rendering stack, uninterrupted daemon, and live Decision Models benchmark
+
+Problem: On Apple Silicon macOS (`b2fe86f`), active match output averaged
+20.71 new outputs/s in `full` readback (`053d9d`, 502 repeated presents,
+216.819 ms worst active gap, 593 `presenter_fence_wait >= 1 ms` totaling
+5,552 ms from per-capture staging churn) and 28.13 new outputs/s in 2-slot
+`fast` readback (`44eb48`, still stalling ~24.12 ms/frame across two hot
+3.59 MiB resolve keys). Meanwhile, 15-second rule-based controller bursts left
+up to 5.052 s of inter-burst stationary gaps, and visual menu navigation burned
+main-agent context on screenshots.
+
+Parallel exploration: Benchmarked 10 standalone designs under ignored
+`build/macos/experiments/` (5 rendering: R1 triple-buffered async readback, R2
+adaptive selective readback v2, R3 lock-free flat indirect dispatch + inline
+GPR/LR, R4 zero-churn capture staging + toast throttling, R5 event-driven
+guest fence hub + `mach_wait_until` leeway pacing; 5 agent: A1 continuous match
+daemon + keepalive IPC, A2 two-tier async reflex + intent hierarchy, A3
+event-triggered Ramp-style decomposed decision pipeline, A4 predictive pre-aim
+& lane-aware control, A5 confidence-gated hybrid latency router), plus trace
+forensics confirming the 2-slot vs 3-frames-in-flight readback mismatch and
+the 4.486 s achievement-toast repaint storm (`497/502` active repeats).
+
+Integrated changes:
+- **SDK (`patches/rexglue-macos-performance.patch`)**: Integrated R1 (3-slot
+  `ReadbackBuffer` ring with targeted submission waits in `fast` mode via
+  `readback_ring.h`), R3 Tier A (runtime-only demand-paged `mmap` flat
+  `std::atomic_ref` indirect dispatch table in `FunctionDispatcher`, 404.1× at
+  6 threads, TSan-clean), R4 (persistent zero-churn capture staging buffer +
+  command pool + fence in `VulkanPresenter`, achievement toast steady-hold
+  suppression & 30 Hz fade cap), and R5 (cross-dylib `GuestFenceNotifier`
+  anchored in `librexruntime.dylib` + `LeewayAdaptiveSleepGuard` with idle
+  decay in `Installer/recomp-template/src/guest_spin_hooks*`). Kept shipped
+  default `readback_resolve="full"`, `clock_no_scaling=false`, and audio queue
+  capacity unchanged (`8`). R2 (`some` v2) remains staged offline for follow-up.
+- **Agent & Decision Models (`scripts/`)**: Added monotonic deadline + keepalive
+  NDJSON IPC to `scripts/restreet_env/session.py`, integrated A1+A4 into
+  `scripts/restreet-daemon.py` + `scripts/restreet_env/predictive_control.py`,
+  and added Google Decisions API (`v1beta/decisions`, zero output tokens)
+  clients and benchmarks in `scripts/restreet_env/decision_model.py`,
+  `scripts/restreet_env/decision_vision.py`, `scripts/restreet-auto-match.py`,
+  and `scripts/decision_model_bench.py`.
+
+Validation and evidence (see
+[sanitized record](evidence/20261218-v2-perf-and-decision-models.json)):
+- **Offline tests (all passed):** `test-macos-patch-sequence.sh` (34/34),
+  `test-macos-spin-hooks.sh` (`-O2` + ASan/UBSan), `test-macos-adaptive-some.sh`
+  (50/50), `test-macos-perf-fixes.sh` (TSan), `test-macos-drawable-recovery.sh`,
+  `test-macos-guest-clock.sh` (1,224 assertions), `test-macos-host-defaults.sh`,
+  `test-macos-runtime-config.sh` (18/18), `test-macos-install.sh` (70/70),
+  `test-restreet-session.py` (50/50), `test-restreet-pad.py` (31/31),
+  `test-restreet-duel.py` (40/40), `test-match-host-health.py` (10/10),
+  `test-diagnose-match-stutter.py` (19/19), `test-restreet-audio-windows.py`
+  (9/9), `test-restreet-daemon-vision.py` (4/4), `test-decision-model.py`
+  (45/45), plus ABI-clean full rebuild (441 targets), fresh-inode staging,
+  `verify-macos-artifacts.sh`, `verify-macos-app.sh`, and `test-restreet.sh`.
+- **Live Google `gemini-decision-2` benchmarks (`0` output tokens, `$0.10/1M` input):**
+  Keepalive HTTPS p50 RTT measured **157.5 ms** (min 143.3 ms, 294 tok text)
+  vs 357.6 ms for `gemini-decision-1`; 512×288 JPEG p50 **454.8 ms** (1,288
+  tok). In a 42-call live ablation over 14 real match states (42/42 HTTP 200),
+  `ascii_pitch` used the fewest tokens (715.0/call) and achieved **92.86%**
+  `has_control` accuracy (Brier `0.0529`), `compact_json` achieved the highest
+  action agreement (42.86%), and all formats hit **100%** agreement on
+  high-confidence calls.
+- **Live isolated verification match (`20261218-180513-e6a1f5`, `--readback-resolve fast`):**
+  `restreet-auto-match.py` navigated menus to live kickoff using 22
+  `gemini-decision-2` vision calls (`$0.0036`, zero coding-agent context
+  images) and verified visually clean active gameplay (`clean_p = 0.968–0.986`,
+  confirmed by direct screenshot inspection). Over 34 active-play windows
+  (170.61 s), active output rose from **20.71 → 29.10 new outputs/s** (p50
+  29.45, p90 32.59, max 34.09, kickoff/cutscene peak 37.88; median frame time
+  49.87 → **33.35 ms**, GPU saturation ~99.9%). Even with an achievement unlock
+  firing during the match, active repeated presents dropped **502 → 2 (−99.6%)**,
+  `presenter_fence_wait >= 1 ms` dropped **593 (5,552 ms) → 0 (0.0 ms)**,
+  `host_paint >= 1 ms` dropped **511 → 50**, and `Vulkan resolve wait` dropped
+  **846 → 46** (zero hot-key active resolve stalls). `restreet-daemon.py`
+  streamed **1,206 uninterrupted commands** over **149.57 s** (`3` segments,
+  `0` restarts, persistent IPC p50 **0.739 ms** / p95 **0.972 ms**, max
+  decision gap **74.44 ms** vs 5,052 ms baseline, `release_all_ok=true`).
+  Session exited 0 cleanly (`forced_stop=false`, 479.81 s).
+
+Caveats and remaining work:
+- Live verification session `e6a1f5` ran pad 0 vs CPU (the visual navigator
+  advanced through Quick Match without assigning pad 1 on Select Sides);
+  a live two-pad full-regulation match exercising halftime side-swap in
+  `restreet-daemon.py` remains to be run.
+- `e6a1f5` recorded 17 active audio silence blocks across 5 of 474 windows
+  (`0.019%`) during `thermal=fair` and a 580k VM-compression / 20.6k swapout
+  spike; re-checking audio windows on a cool, low-memory-pressure dual-pad run
+  is needed before changing any default config.
+- Full-match live closed-loop evaluations comparing `gemini-decision-2`
+  policies (A2+A3+A5) against predictive and rule baselines remain future work.
+
 ## December 18 — live two-pad regulation check
 
 One authorized 600-second session ran at 08:05 UTC using the reviewed

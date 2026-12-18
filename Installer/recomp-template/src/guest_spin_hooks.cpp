@@ -20,6 +20,7 @@
 #include <rex/chrono/clock.h>
 #include <rex/hook.h>
 #include <rex/memory/utils.h>
+#include <rex/perf/guest_fence_notifier.h>
 #include <rex/system/xmemory.h>
 
 REX_EXTERN(__imp__sub_82613E70);  // Timer::LimitFramerate
@@ -29,9 +30,9 @@ namespace {
 
 using namespace restreet::spin;
 
-bool HooksEnabled() {
-  static const bool enabled = [] { return ReadHooksEnabledFromEnv(); }();
-  return enabled;
+SpinPolicyMode HooksMode() {
+  static const SpinPolicyMode mode = [] { return ReadPolicyModeFromEnv(); }();
+  return mode;
 }
 
 void SleepLimitFramerate(PPCContext& ctx, uint8_t* base) {
@@ -47,23 +48,34 @@ void SleepLimitFramerate(PPCContext& ctx, uint8_t* base) {
   uint64_t tick_hz = rex::chrono::Clock::guest_tick_frequency();
   if (tick_hz == 0) tick_hz = kDefaultGuestTickHz;
 
-  for (int i = 0; i < kMaxSleepIterations; ++i) {
-    const uint64_t now = rex::chrono::Clock::QueryGuestTickCount();
-    const uint64_t sleep_ns =
-        ComputeLimitFramerateSleepNs(true, start, freq, rate, now, tick_hz);
-    if (sleep_ns == 0) break;
-    const uint64_t slice = sleep_ns < kMaxSleepSliceNs ? sleep_ns : kMaxSleepSliceNs;
-    std::this_thread::sleep_for(std::chrono::nanoseconds(slice));
+  if (HooksMode() == SpinPolicyMode::kV1Coarse) {
+    for (int i = 0; i < kMaxSleepIterations; ++i) {
+      const uint64_t now = rex::chrono::Clock::QueryGuestTickCount();
+      const uint64_t sleep_ns =
+          ComputeLimitFramerateSleepNs(true, start, freq, rate, now, tick_hz);
+      if (sleep_ns == 0) break;
+      const uint64_t slice = sleep_ns < kMaxSleepSliceNs ? sleep_ns : kMaxSleepSliceNs;
+      std::this_thread::sleep_for(std::chrono::nanoseconds(slice));
+    }
+    return;
   }
+
+  thread_local LeewayAdaptiveSleepGuard leeway_guard;
+  SleepLimitFramerateLeewayAdaptive(
+      start, freq, rate, tick_hz, leeway_guard,
+      [] { return rex::chrono::Clock::QueryGuestTickCount(); });
 }
 
 void SleepFencePoll(PPCContext& ctx, uint8_t* base) {
   const uint32_t wait_ctx = ctx.r3.u32;
-  thread_local FenceSpinBackoff backoff;
+  thread_local FenceSpinBackoffV2 backoff;
 
   bool readable = false;
   uint32_t fence_word = 0;
   uint32_t wait_start = 0;
+  uint32_t fence_ptr = 0;
+  // Sample generation BEFORE reading the guest fence word (zero lost wakeups).
+  const uint32_t initial_gen = rex::perf::LoadGuestFenceGeneration();
   if (GuestReadableRange(wait_ctx, 24)) {
     const uint8_t* wait_mem = rex::memory::GuestPtr(base, wait_ctx);
     // The guest records the timebase at wait initialization. The same stack
@@ -75,7 +87,7 @@ void SleepFencePoll(PPCContext& ctx, uint8_t* base) {
         GuestReadableRange(static_cast<uint32_t>(fence_ptr_field), 4)) {
       const uint8_t* fence_ptr_mem =
           rex::memory::GuestPtr(base, static_cast<uint32_t>(fence_ptr_field));
-      const uint32_t fence_ptr = rex::memory::load_and_swap<uint32_t>(fence_ptr_mem);
+      fence_ptr = rex::memory::load_and_swap<uint32_t>(fence_ptr_mem);
       if (GuestReadableRange(fence_ptr, 4)) {
         const uint8_t* fence_mem = rex::memory::GuestPtr(base, fence_ptr);
         fence_word = rex::memory::load_and_swap<uint32_t>(fence_mem);
@@ -84,23 +96,41 @@ void SleepFencePoll(PPCContext& ctx, uint8_t* base) {
     }
   }
 
-  const uint64_t sleep_ns = backoff.Observe(wait_ctx, readable, fence_word, wait_start);
-  if (sleep_ns > 0) {
-    std::this_thread::sleep_for(std::chrono::nanoseconds(sleep_ns));
+  if (backoff.Observe(wait_ctx, readable, fence_word, wait_start) ==
+      FenceWaitAction::kEventWait) {
+    if (HooksMode() == SpinPolicyMode::kV1Coarse) {
+      std::this_thread::sleep_for(std::chrono::nanoseconds(kFenceBackoffNs));
+      return;
+    }
+    const uint64_t start_ns = MonotonicNowNs();
+    uint32_t gen = initial_gen;
+    for (uint32_t rewait = 0; rewait < kFenceMaxSpuriousRewaits; ++rewait) {
+      const uint64_t elapsed_ns = MonotonicNowNs() - start_ns;
+      if (elapsed_ns >= kFenceHangCheckIntervalNs) break;
+      const uint64_t remain_ns = kFenceHangCheckIntervalNs - elapsed_ns;
+      const uint64_t wait_ns =
+          remain_ns < kFenceEventSafetyTimeoutNs ? remain_ns : kFenceEventSafetyTimeoutNs;
+      if (!rex::perf::WaitGuestFenceProgress(gen, wait_ns)) break;
+      gen = rex::perf::LoadGuestFenceGeneration();
+      if (!GuestReadableRange(fence_ptr, 4)) break;
+      const uint32_t current =
+          rex::memory::load_and_swap<uint32_t>(rex::memory::GuestPtr(base, fence_ptr));
+      if (current != fence_word) break;
+    }
   }
 }
 
 }  // namespace
 
 REX_HOOK_RAW(sub_82613E70) {
-  if (HooksEnabled()) {
+  if (HooksMode() != SpinPolicyMode::kDisabled) {
     SleepLimitFramerate(ctx, base);
   }
   __imp__sub_82613E70(ctx, base);
 }
 
 REX_HOOK_RAW(sub_826FCC30) {
-  if (HooksEnabled()) {
+  if (HooksMode() != SpinPolicyMode::kDisabled) {
     SleepFencePoll(ctx, base);
   }
   __imp__sub_826FCC30(ctx, base);

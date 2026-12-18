@@ -399,6 +399,14 @@ def normalize_stream_pair_fields(first, second):
 
 
 def _metadata_deadline(meta, action=False):
+    mono_key = "action_deadline_mono" if action else "deadline_mono"
+    mono_deadline = meta.get(mono_key)
+    if mono_deadline is None and action:
+        mono_deadline = meta.get("deadline_mono")
+    if (mono_deadline is not None and not isinstance(mono_deadline, bool)
+            and isinstance(mono_deadline, (int, float))
+            and math.isfinite(mono_deadline)):
+        return float(mono_deadline) - time.monotonic()
     deadline = meta.get("action_deadline_unix") if action else None
     if deadline is None:
         deadline = meta.get("deadline_unix")
@@ -470,33 +478,47 @@ def send_control_request(socket_path, payload, timeout=3.0):
 
 class _ControlHandler(socketserver.StreamRequestHandler):
     def handle(self):
-        try:
-            self.request.settimeout(2.0)
-            raw = self.rfile.readline(MAX_CONTROL_REQUEST_BYTES + 1)
-            if len(raw) > MAX_CONTROL_REQUEST_BYTES:
-                raise SessionError("control request too large")
+        served = 0
+        while True:
             try:
-                request = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise SessionError("invalid control request") from exc
-            if not isinstance(request, dict):
-                raise SessionError("invalid control request")
-            response = self.server.dispatch(request)
-            if not isinstance(response, dict):
-                response = {"ok": False, "error": "invalid control response"}
-        except SessionError as exc:
-            response = {"ok": False, "error": str(exc)}
-        except Exception:
-            response = {"ok": False, "error": "internal error"}
-        try:
-            payload = json.dumps(
-                response, sort_keys=True, allow_nan=False).encode("utf-8") + b"\n"
-        except (TypeError, ValueError):
-            payload = b'{"error":"invalid control response","ok":false}\n'
-        try:
-            self.wfile.write(payload)
-        except OSError:
-            pass
+                self.request.settimeout(2.0 if served == 0 else 5.0)
+                raw = self.rfile.readline(MAX_CONTROL_REQUEST_BYTES + 1)
+                if not raw:
+                    if served > 0:
+                        return
+                    raise SessionError("invalid control request")
+                if len(raw) > MAX_CONTROL_REQUEST_BYTES:
+                    raise SessionError("control request too large")
+                try:
+                    request = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError) as exc:
+                    raise SessionError("invalid control request") from exc
+                if not isinstance(request, dict):
+                    raise SessionError("invalid control request")
+                response = self.server.dispatch(request)
+                if not isinstance(response, dict):
+                    response = {"ok": False, "error": "invalid control response"}
+            except socket.timeout:
+                if served > 0:
+                    return
+                response = {"ok": False, "error": "control request timed out"}
+            except SessionError as exc:
+                response = {"ok": False, "error": str(exc)}
+            except Exception:
+                response = {"ok": False, "error": "internal error"}
+            try:
+                payload = json.dumps(
+                    response, sort_keys=True, allow_nan=False).encode("utf-8") + b"\n"
+            except (TypeError, ValueError):
+                payload = b'{"error":"invalid control response","ok":false}\n'
+            try:
+                self.wfile.write(payload)
+                self.wfile.flush()
+            except OSError:
+                return
+            served += 1
+            if response.get("ok") is not True and served == 1:
+                return
 
 
 class _ControlServer(socketserver.ThreadingUnixStreamServer):
@@ -1380,6 +1402,8 @@ def _start_session_locked(seconds, app, preset, output, telemetry=False,
             "seconds": seconds, "started_unix": started_unix,
             "deadline_unix": deadline_unix,
             "action_deadline_unix": deadline_unix - STOP_GRACE_SECONDS,
+            "deadline_mono": deadline_mono,
+            "action_deadline_mono": deadline_mono - STOP_GRACE_SECONDS,
             "pid": os.getpid(), "child_pid": getattr(game, "pid", None),
             "frames": "frames", "action_log": "actions.jsonl",
             "capture_interval_ms": CAPTURE_INTERVAL_MS,

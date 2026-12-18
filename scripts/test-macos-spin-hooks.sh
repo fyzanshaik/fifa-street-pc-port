@@ -19,6 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 CORE_HDR="${ROOT}/Installer/recomp-template/src/guest_spin_hooks_core.h"
 HOOK_SRC="${ROOT}/Installer/recomp-template/src/guest_spin_hooks.cpp"
+NOTIFIER_SRC="${ROOT}/ReXGlue/src/core/guest_fence_notifier.cpp"
 CXX="${CXX:-/usr/bin/clang++}"
 
 SDK_INC="${ROOT}/ReXGlue/include"
@@ -543,13 +544,13 @@ compile_and_run_hooks() {
       -isystem "${SDK_INC}" -isystem "${SIMDE_INC}" \
       -isystem "${SPDLOG_INC}" -isystem "${FMT_INC}" \
       -I "${ROOT}/Installer/recomp-template/src" \
-      "${HOOK_SRC}" "${BUILD_DIR}/spin_hooks_test.cpp" -o "${bin}"
+      "${HOOK_SRC}" "${NOTIFIER_SRC}" "${BUILD_DIR}/spin_hooks_test.cpp" -o "${bin}"
   else
     "${CXX}" -std=c++23 -fno-char8_t -DSPDLOG_FMT_EXTERNAL -Wall -Wextra -Werror -O2 \
       -isystem "${SDK_INC}" -isystem "${SIMDE_INC}" \
       -isystem "${SPDLOG_INC}" -isystem "${FMT_INC}" \
       -I "${ROOT}/Installer/recomp-template/src" \
-      "${HOOK_SRC}" "${BUILD_DIR}/spin_hooks_test.cpp" -o "${bin}"
+      "${HOOK_SRC}" "${NOTIFIER_SRC}" "${BUILD_DIR}/spin_hooks_test.cpp" -o "${bin}"
   fi
 
   echo ">>> Running disabled / non-exact opt-in fallback cases (${mode})..."

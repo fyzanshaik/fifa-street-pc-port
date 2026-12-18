@@ -1,0 +1,282 @@
+{
+  "aggregate": {
+    "decision2_goal_diff": 1,
+    "decision2_goals": 2,
+    "decision2_passes": {
+      "attempted": 27,
+      "completed": 22,
+      "pct": 81.48
+    },
+    "matches_passed": 2,
+    "matches_total": 2,
+    "predictive_goals": 1,
+    "predictive_passes": {
+      "attempted": 32,
+      "completed": 22,
+      "pct": 68.75
+    },
+    "statistical_note": "N=2 paired matches establishes end-to-end zero-touch repeatability and illustrates home-side asymmetry (both matches won by home side); N>=10 paired matches are needed for statistical significance.",
+    "total_decision2_cost_usd": 0.026524
+  },
+  "date": "2026-12-19",
+  "experiment": "Harbor Zero-Touch Paired Side-Swapped AI-vs-AI Benchmark (gemini-decision-2 vs predictive A1+A4)",
+  "identical_teams": "Chicago Fire vs Chicago Fire (5-a-side)",
+  "matches": [
+    {
+      "active_pads": [
+        4,
+        9
+      ],
+      "active_seconds": 179.52,
+      "checks_passed": 10,
+      "checks_total": 10,
+      "commands": 2763,
+      "decision2_side": "home",
+      "decision2_tier2": {
+        "accept_rate": 0.5852,
+        "accepted": 79,
+        "active_invalidated": 79,
+        "artificial_latency_ms": 0.0,
+        "breaker": {
+          "ewma_ms": 373.827,
+          "p95_ms": 425.621,
+          "shed": 262,
+          "shed_reasons": {
+            "rate_limit_backoff": 262
+          },
+          "state": "DEGRADED",
+          "transition_count": 5
+        },
+        "calls": 135,
+        "completion_dropped": 0,
+        "drop_reasons": {
+          "actor_changed": 12,
+          "expired": 7,
+          "http_429": 3,
+          "illegal_intent": 9,
+          "no_control": 4,
+          "turnover": 21
+        },
+        "enabled": true,
+        "estimated_cost_usd": 0.0133686,
+        "if_closed_used": 2,
+        "input_tokens": 133686,
+        "invalidation_reasons": {
+          "actor_changed": 3,
+          "expired": 53,
+          "illegal_intent": 4,
+          "turnover": 19
+        },
+        "model": "gemini-decision-2",
+        "output_tokens": 0,
+        "pending_coalesced": 1,
+        "pending_created": 5,
+        "rejected": 56,
+        "responses": 135,
+        "rtt_count": 132,
+        "rtt_max_ms": 2122.935,
+        "rtt_p50_ms": 377.157,
+        "rtt_p95_ms": 487.872,
+        "stale_drop_rate": 0.3259,
+        "stale_dropped": 44,
+        "submitted": 136,
+        "trigger_mode": "event"
+      },
+      "decision_cadence": {
+        "count": 2758,
+        "max_ms": 57.321,
+        "p50_ms": 54.675,
+        "p95_ms": 55.183
+      },
+      "final_score": {
+        "away": 0,
+        "home": 2
+      },
+      "game_log_health": {
+        "cadence_windows": 52,
+        "observed_new_outputs_per_s": 34.521,
+        "present_timeouts": 0,
+        "repeated_present_ratio": 0.0
+      },
+      "ipc": {
+        "connects": 3,
+        "fallbacks": 0,
+        "max_ms": 3.031,
+        "mode": "persistent",
+        "p50_ms": 0.478,
+        "p95_ms": 0.742
+      },
+      "label": "match1_decision2_home",
+      "passes": {
+        "away": {
+          "attempted": 16,
+          "completed": 10,
+          "completion_pct": 62.5
+        },
+        "home": {
+          "attempted": 12,
+          "completed": 10,
+          "completion_pct": 83.33
+        }
+      },
+      "possession_pct": {
+        "away": 49.55,
+        "home": 50.45
+      },
+      "provisioning_elapsed_s": 72.553,
+      "provisioning_retries": 0,
+      "session_id": "20261218-194254-d6a7ba",
+      "shots": {
+        "confirmed": {
+          "away": 13,
+          "home": 14
+        },
+        "fired": {
+          "away": 17,
+          "home": 17
+        }
+      },
+      "tackles": {
+        "confirmed": {
+          "away": 28,
+          "home": 27
+        },
+        "fired": {
+          "away": 32,
+          "home": 30
+        }
+      },
+      "task_id": "ai-vs-ai-decision2-vs-predictive",
+      "verdict": "PASS",
+      "winner": "home"
+    },
+    {
+      "active_pads": [
+        4,
+        9
+      ],
+      "active_seconds": 170.914,
+      "checks_passed": 10,
+      "checks_total": 10,
+      "commands": 2754,
+      "decision2_side": "away",
+      "decision2_tier2": {
+        "accept_rate": 0.637,
+        "accepted": 86,
+        "active_invalidated": 86,
+        "artificial_latency_ms": 0.0,
+        "breaker": {
+          "ewma_ms": 396.966,
+          "p95_ms": 473.118,
+          "shed": 300,
+          "shed_reasons": {
+            "rate_limit_backoff": 300
+          },
+          "state": "DEGRADED",
+          "transition_count": 2
+        },
+        "calls": 136,
+        "completion_dropped": 0,
+        "drop_reasons": {
+          "actor_changed": 8,
+          "expired": 3,
+          "http_429": 4,
+          "illegal_intent": 13,
+          "no_control": 4,
+          "turnover": 17
+        },
+        "enabled": true,
+        "estimated_cost_usd": 0.0131556,
+        "if_closed_used": 2,
+        "input_tokens": 131556,
+        "invalidation_reasons": {
+          "actor_changed": 5,
+          "expired": 55,
+          "illegal_intent": 7,
+          "turnover": 19
+        },
+        "model": "gemini-decision-2",
+        "output_tokens": 0,
+        "pending_coalesced": 0,
+        "pending_created": 0,
+        "rejected": 49,
+        "responses": 135,
+        "rtt_count": 131,
+        "rtt_max_ms": 874.098,
+        "rtt_p50_ms": 397.271,
+        "rtt_p95_ms": 501.412,
+        "stale_drop_rate": 0.237,
+        "stale_dropped": 32,
+        "submitted": 136,
+        "trigger_mode": "event"
+      },
+      "decision_cadence": {
+        "count": 2748,
+        "max_ms": 60.287,
+        "p50_ms": 54.646,
+        "p95_ms": 57.562
+      },
+      "final_score": {
+        "away": 0,
+        "home": 1
+      },
+      "game_log_health": {
+        "cadence_windows": 52,
+        "observed_new_outputs_per_s": 33.137,
+        "present_timeouts": 0,
+        "repeated_present_ratio": 0.0002
+      },
+      "ipc": {
+        "connects": 3,
+        "fallbacks": 0,
+        "max_ms": 2.896,
+        "mode": "persistent",
+        "p50_ms": 0.523,
+        "p95_ms": 1.001
+      },
+      "label": "match2_decision2_away",
+      "passes": {
+        "away": {
+          "attempted": 15,
+          "completed": 12,
+          "completion_pct": 80.0
+        },
+        "home": {
+          "attempted": 16,
+          "completed": 12,
+          "completion_pct": 75.0
+        }
+      },
+      "possession_pct": {
+        "away": 47.93,
+        "home": 52.07
+      },
+      "provisioning_elapsed_s": 69.788,
+      "provisioning_retries": 0,
+      "session_id": "20261218-194754-17aa4a",
+      "shots": {
+        "confirmed": {
+          "away": 14,
+          "home": 10
+        },
+        "fired": {
+          "away": 19,
+          "home": 15
+        }
+      },
+      "tackles": {
+        "confirmed": {
+          "away": 31,
+          "home": 35
+        },
+        "fired": {
+          "away": 35,
+          "home": 39
+        }
+      },
+      "task_id": "ai-vs-ai-predictive-vs-decision2",
+      "verdict": "PASS",
+      "winner": "home"
+    }
+  ]
+}

@@ -1,0 +1,215 @@
+{
+  "date": "2026-12-18",
+  "title": "ReStreet macOS v2 Performance Stack (R1+R3A+R4+R5), Uninterrupted Daemon (A1+A4), and Live gemini-decision-2 Verification",
+  "host": "Apple M5 (10 cores: 4P+6E, 16 GiB RAM, macOS arm64, MoltenVK)",
+  "baseline_refs": {
+    "full_b2fe86f": {
+      "session_id": "20261218-080500-053d9d",
+      "readback_resolve": "full",
+      "active_windows": 68,
+      "active_duration_s": 341.95,
+      "active_new_outputs_per_s": 20.71,
+      "active_new_frame_median_ms": 49.87,
+      "active_worst_gap_ms": 216.819,
+      "active_repeated_presents": 502,
+      "all_repeated_presents": 503,
+      "presenter_fence_wait_ge1ms_count": 593,
+      "presenter_fence_wait_ge1ms_sum_ms": 5552.0,
+      "presenter_fence_wait_ge1ms_max_ms": 69.94,
+      "host_paint_ge1ms_count": 511,
+      "host_paint_ge1ms_sum_ms": 4442.8,
+      "host_submit_call_ge1ms_count": 500,
+      "host_submit_call_ge1ms_sum_ms": 4289.5,
+      "resolve_wait_log_lines": 846,
+      "active_fence_wait_per_5s_mean_ms": 3391.3,
+      "active_cpu_median_pct": 124.9,
+      "active_rss_median_mib": 546.5,
+      "audio_active_silence_blocks": 0,
+      "audio_outside_active_silence_blocks": 32,
+      "agent_bursts": 20,
+      "agent_inter_burst_stationary_max_s": 5.052
+    },
+    "fast_2slot_b2fe86f": {
+      "session_id": "20261217-225645-44eb48",
+      "readback_resolve": "fast (2-slot)",
+      "active_new_outputs_per_s": 28.13,
+      "active_resolve_fence_wait_per_frame_ms": 24.12,
+      "hot_keys_wait_per_5s_each_ms": 1844.17,
+      "m5_gpu_frame_mean_ms": 27.32,
+      "m5_gpu_ceiling_fps": 36.61
+    }
+  },
+  "v2_candidate_live_match": {
+    "session_id": "20261218-180513-e6a1f5",
+    "stack": ["R1 (3-slot async readback + targeted waits)", "R3 Tier A (lock-free mmap flat indirect dispatch)", "R4 (persistent capture staging + achievement toast throttle)", "R5 (event-driven guest fence hub + mach_wait_until leeway pacing)", "A1 (persistent keepalive match daemon)", "A4 (predictive pre-aim & lane-aware controller)", "gemini-decision-2 visual menu navigator & QA"],
+    "flags": "--dual --telemetry --perf-diag --sync-timing --spin-sleep --readback-resolve fast",
+    "exit_code": 0,
+    "forced_stop": false,
+    "elapsed_s": 479.808,
+    "visual_qa_clean": true,
+    "visual_qa_clean_prob": [0.968, 0.986],
+    "active_windows": 34,
+    "active_duration_s": 170.61,
+    "active_new_outputs_per_s": 29.10,
+    "active_fps_p50": 29.45,
+    "active_fps_p90": 32.59,
+    "active_fps_max": 34.09,
+    "peak_cutscene_kickoff_fps": 37.88,
+    "active_new_frame_median_ms": 33.35,
+    "active_worst_gap_ms": 168.713,
+    "active_repeated_presents": 2,
+    "all_repeated_presents": 3,
+    "achievement_unlocked_triggered": true,
+    "toast_storm_eliminated": true,
+    "presenter_fence_wait_ge1ms_count": 0,
+    "presenter_fence_wait_ge1ms_sum_ms": 0.0,
+    "host_paint_ge1ms_count": 50,
+    "host_paint_ge1ms_sum_ms": 1384.3,
+    "host_submit_call_ge1ms_count": 39,
+    "host_submit_call_ge1ms_sum_ms": 1354.6,
+    "resolve_wait_log_lines": 46,
+    "active_gpu_saturation_per_5s_ms": 4990.0,
+    "active_submissions_per_5s": "411-505",
+    "halftime_fence_wait_per_5s_ms": 0.0,
+    "active_cpu_median_pct": 180.1,
+    "active_rss_median_mib": 704.8,
+    "audio_active_silence_blocks": 17,
+    "audio_inserted_silence_fraction": 0.000190506,
+    "audio_note": "17 inserted silence blocks across 5 of 474 windows (0.019%) coincided with host thermal=fair and 580k VM compressions / 20.6k swapout spike; physical audio not measured.",
+    "daemon_live_run": {
+      "elapsed_s": 149.567,
+      "commands": 1206,
+      "active_segments": 3,
+      "restarts": 0,
+      "stale_retries": 1,
+      "ipc_mode": "persistent",
+      "ipc_connects": 2,
+      "ipc_fallbacks": 0,
+      "ipc_p50_ms": 0.7394,
+      "ipc_p95_ms": 0.9723,
+      "ipc_max_ms": 16.9985,
+      "decision_gap_p50_ms": 53.78,
+      "decision_gap_p95_ms": 55.4,
+      "decision_gap_max_ms": 74.44,
+      "release_all_ok": true,
+      "live_pad0_mode": "single_pad_vs_cpu (active=[slot, -1])",
+      "live_passes_completed_vs_attempted": "3/4 observed during active window"
+    },
+    "caveat": "Visual navigator entered Quick Match (pad 0 vs CPU) rather than dual-pad 2-player sides; dual-pad halftime end-change live verification with restreet-daemon.py remains a follow-up."
+  },
+  "offline_microbenchmarks_and_replays": {
+    "R1_3slot_readback_replay": {
+      "full_drains_avoided_pct": 100.0,
+      "modeled_fps_ceiling_hot2": 36.65,
+      "memory_delta_hot2_mib": 8.0,
+      "unit_tests_asan_ubsan": "8/8 PASS"
+    },
+    "R2_adaptive_some_v2_replay": {
+      "invalidation_p99_reduction_x": 10.3,
+      "fast_path_skip_pct": 94.98,
+      "modeled_active_wait_ms_per_frame": 1.61,
+      "status": "benchmarked_offline_deferred_for_some_mode_followup"
+    },
+    "R3_tier_a_lockfree_dispatch": {
+      "hot_skewed_6t_baseline_ns": 601.92,
+      "hot_skewed_6t_r3_ns": 1.49,
+      "hot_skewed_6t_speedup_x": 404.10,
+      "hot_skewed_6t_p99_ns": 2.28,
+      "tsan_races": 0,
+      "rss_delta_159k_entries_mib": 44.53
+    },
+    "R4_capture_and_toast_replay": {
+      "capture_staging_allocs_1122_frames": "1122 -> 2 (4.136 GB -> 7 MB)",
+      "toast_spike_presents_reduction_pct": -76.0,
+      "ui_fence_submits_reduction_pct": -99.0
+    },
+    "R5_fence_hub_and_mach_pacing": {
+      "fence_wakeup_p50_us": "134.0 -> 5.7",
+      "fence_wakeup_cpu_pct": "1.05% -> 0.42%",
+      "producer_zero_waiter_fast_path_ns": 2.80,
+      "timer_miss_16_67ms_pct": "70.70% -> 1.56%",
+      "timer_cpu_saved_pct": "90.3% - 96.2%",
+      "tsan_races": 0
+    },
+    "A1_daemon_replay_15679_samples": {
+      "active_coverage_pct": 100.0,
+      "stationary_gap_reduction_pct": 97.50,
+      "ipc_p50_speedup_x": 6.63,
+      "halftime_swap_accuracy": "5/5"
+    },
+    "A2_hierarchical_reflex_replay": {
+      "uninterrupted_pct_0_to_1000ms_rtt": 100.0,
+      "accepted_intent_pct_150ms_rtt_400ms_ttl": 84.389,
+      "reflex_p50_us": 33.25
+    },
+    "A3_event_triggered_ramp_replay": {
+      "call_reduction_vs_30hz_pct": 96.47,
+      "calls_per_match_team0": 380,
+      "est_usd_per_match_team0": 0.02924
+    },
+    "A4_predictive_control_replay": {
+      "occluded_passes_pct": "65.22% -> 0.0%",
+      "lead_pass_error_ft": "3.753 -> 1.712 (-54.4%)",
+      "pre_aim_le30deg_pct": "57.33% -> 70.68% (+13.35 pp)",
+      "wall_drive_in_pct": "4.03% -> 1.85% (-54.1%)",
+      "keeper_distribution_preserved_pct": 100.0,
+      "tick_p50_us": 21.50
+    },
+    "A5_hybrid_latency_router_replay": {
+      "calls_reduction_vs_always_model_pct": "85.0% - 92.9%",
+      "est_usd_per_match_120ms_team0": 0.01615,
+      "stalls_under_450ms_spikes": 0
+    }
+  },
+  "live_google_decision_models": {
+    "endpoint": "https://generativelanguage.googleapis.com/v1beta/decisions",
+    "output_tokens": 0,
+    "pricing_usd_per_1m_input_tokens": 0.10,
+    "keepalive_latency_benchmark": {
+      "gemini_decision_2_text_294tok_p50_ms": 157.5,
+      "gemini_decision_2_text_294tok_min_ms": 143.3,
+      "gemini_decision_1_text_315tok_p50_ms": 357.6,
+      "gemini_decision_2_image_512x288_1288tok_p50_ms": 454.8,
+      "gemini_decision_2_image_512x288_1288tok_min_ms": 412.6,
+      "gemini_decision_1_image_512x288_1308tok_p50_ms": 477.8
+    },
+    "live_42_call_format_ablation_gemini_decision_2": {
+      "scenarios": 14,
+      "http_200": 42,
+      "errors": 0,
+      "formats": {
+        "ascii_pitch": {
+          "mean_input_tokens": 715.0,
+          "has_control_accuracy": 0.9286,
+          "has_control_brier": 0.0529,
+          "action_agreement_vs_baseline": 0.3571,
+          "high_conf_agreement": 1.0,
+          "est_usd_per_match_380_calls": 0.02717
+        },
+        "compact_json": {
+          "mean_input_tokens": 882.5,
+          "has_control_accuracy": 0.7857,
+          "has_control_brier": 0.1922,
+          "action_agreement_vs_baseline": 0.4286,
+          "pass_decision_agreement": 0.50,
+          "high_conf_agreement": 1.0,
+          "est_usd_per_match_380_calls": 0.03354
+        },
+        "tactical_text": {
+          "mean_input_tokens": 854.3,
+          "has_control_accuracy": 0.7857,
+          "has_control_brier": 0.1855,
+          "action_agreement_vs_baseline": 0.2857,
+          "high_conf_agreement": 1.0,
+          "est_usd_per_match_380_calls": 0.03246
+        }
+      }
+    },
+    "live_visual_menu_navigation": {
+      "calls": 22,
+      "estimated_usd": 0.0036,
+      "reached_active_gameplay": true,
+      "coding_agent_context_images_used": 0
+    }
+  }
+}

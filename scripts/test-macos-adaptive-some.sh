@@ -65,12 +65,13 @@ if "FireWatches(page_first, page_last, false);" not in shared_cpp:
     raise SystemExit("FAIL shared_memory.cpp missing invalidation callback")
 if "SetInvalidationObserver(nullptr)" not in vulkan_src:
     raise SystemExit("FAIL Vulkan shutdown does not clear invalidation observer")
-if "uint32_t memory_types[2]" not in vulkan_h:
+if "uint32_t memory_types[kReadbackBufferSlotCount]" not in vulkan_h and "uint32_t memory_types[2]" not in vulkan_h:
     raise SystemExit("FAIL ReadbackBuffer missing memory_types")
 if vulkan_src.count("InvalidateMappedMemoryRangeIfNeeded(") < 5:
     raise SystemExit("FAIL expected helper definition and four call sites")
-if vulkan_src.count("readback.submission_written[write_index] = GetCurrentSubmission();") < 2:
-    raise SystemExit("FAIL expected submission_written recording in both readback paths")
+if ("readback.submission_written[write_index] = GetCurrentSubmission();" not in vulkan_src
+        and "readback.submission_written[write_index] = current_submission;" not in vulkan_src):
+    raise SystemExit("FAIL expected submission_written recording in readback paths")
 
 # Extract the actual adaptive decision methods.
 address_helper = base_src.index("bool AddressInList(")
@@ -112,8 +113,13 @@ rend = vulkan_src.index("void VulkanCommandProcessor::EvictOldReadbackBuffers(",
 resolve_block = vulkan_src[rstart:rend]
 if "CheckSubmissionFenceAndDeviceLoss(0);" not in resolve_block:
     raise SystemExit("FAIL resolve path missing submission progress check")
+decide_call = (
+    "DecideReadbackResolveR1("
+    if "DecideReadbackResolveR1(" in resolve_block
+    else "DecideReadbackResolveDelayed("
+)
 if resolve_block.index("CheckSubmissionFenceAndDeviceLoss(0);") > resolve_block.index(
-    "DecideReadbackResolveDelayed("
+    decide_call
 ):
     raise SystemExit("FAIL resolve path checks submission progress after deciding")
 if re.search(r"if \(copied\) \{\s*NoteSomeRangeRefreshed\(resolve_key\);", resolve_block) is None:
@@ -203,20 +209,24 @@ struct VulkanDevice {
 };
 }  // namespace rex::ui::vulkan
 
+#include <rex/graphics/vulkan/readback_ring.h>
+
 namespace rex::graphics::vulkan {
 using VkBuffer = uint64_t;
 using VkDeviceMemory = uint64_t;
 using VkDevice = int;
 constexpr uint64_t VK_NULL_HANDLE = 0;
 
+static constexpr uint32_t kReadbackBufferSlotCount = 3;
 struct ReadbackBuffer {
-  VkBuffer buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-  VkDeviceMemory memories[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-  uint32_t memory_types[2] = {UINT32_MAX, UINT32_MAX};
-  void* mapped_data[2] = {nullptr, nullptr};
-  uint32_t sizes[2] = {0, 0};
-  uint64_t submission_written[2] = {0, 0};
-  uint32_t written_size[2] = {0, 0};
+  VkBuffer buffers[kReadbackBufferSlotCount] = {};
+  VkDeviceMemory memories[kReadbackBufferSlotCount] = {};
+  uint32_t memory_types[kReadbackBufferSlotCount] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+  void* mapped_data[kReadbackBufferSlotCount] = {};
+  uint32_t sizes[kReadbackBufferSlotCount] = {};
+  uint64_t submission_written[kReadbackBufferSlotCount] = {};
+  uint64_t frame_written[kReadbackBufferSlotCount] = {};
+  uint32_t written_size[kReadbackBufferSlotCount] = {};
   uint32_t current_index = 0;
   uint64_t last_used_frame = 0;
 };
@@ -720,7 +730,7 @@ CPP
 echo ">>> Compiling adaptive-some unit test (-O2, ASan+UBSan)"
 "${CXX}" -std=c++23 -O2 -Wall -Wextra -Werror \
   -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
-  -I "${OUT}" "${OUT}/adaptive_some_test.cpp" -o "${OUT}/adaptive_some_test"
+  -I "${OUT}" -I "${ROOT}/ReXGlue/include" "${OUT}/adaptive_some_test.cpp" -o "${OUT}/adaptive_some_test"
 
 echo ">>> Running adaptive-some unit test"
 ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \

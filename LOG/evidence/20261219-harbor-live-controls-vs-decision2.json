@@ -1,0 +1,272 @@
+{
+  "checks_passed": 10,
+  "checks_total": 10,
+  "control_scorecard_summary": {
+    "carry": {
+      "confirmed": 67,
+      "confirmed_rate": 1.0,
+      "fired": 67,
+      "method": "selected player planar displacement"
+    },
+    "chase": {
+      "confirmed": 66,
+      "confirmed_rate": 0.9851,
+      "fired": 67,
+      "method": "selected player planar displacement"
+    },
+    "contain": {
+      "confirmed": 29,
+      "confirmed_rate": 1.0,
+      "fired": 29,
+      "method": "selected player planar displacement while defending"
+    },
+    "flair_pass": {
+      "confirmed": 24,
+      "confirmed_rate": 0.8,
+      "fired": 30,
+      "method": "team attempted/completed counter delta, else ball travel with selection change"
+    },
+    "flair_shot": {
+      "confirmed": 8,
+      "confirmed_rate": 0.2759,
+      "fired": 29,
+      "method": "goal delta, else high-speed ball travel toward opponent goal"
+    },
+    "flick_up": {
+      "confirmed": 13,
+      "confirmed_rate": 0.4483,
+      "fired": 29,
+      "method": "ball height gain near active player"
+    },
+    "give_and_go": {
+      "confirmed": 22,
+      "confirmed_rate": 0.7333,
+      "fired": 30,
+      "method": "team attempted/completed counter delta, else ball travel with selection change"
+    },
+    "hold": {
+      "confirmed": 0,
+      "confirmed_rate": 0.0,
+      "fired": 10,
+      "method": "no_empirical_rule"
+    },
+    "jockey": {
+      "confirmed": 29,
+      "confirmed_rate": 1.0,
+      "fired": 29,
+      "method": "selected player planar displacement while defending"
+    },
+    "lob_pass": {
+      "confirmed": 23,
+      "confirmed_rate": 0.7667,
+      "fired": 30,
+      "method": "team attempted/completed counter delta, else ball travel with selection change"
+    },
+    "movement": {
+      "confirmed": 30,
+      "confirmed_rate": 1.0,
+      "fired": 30,
+      "method": "selected player planar displacement"
+    },
+    "rush_keeper": {
+      "confirmed": 29,
+      "confirmed_rate": 1.0,
+      "fired": 29,
+      "method": "active[team] selection change or own-goal player forward motion"
+    },
+    "shoot": {
+      "confirmed": 26,
+      "confirmed_rate": 0.4561,
+      "fired": 57,
+      "method": "goal delta, else high-speed ball travel toward opponent goal"
+    },
+    "short_pass": {
+      "confirmed": 30,
+      "confirmed_rate": 0.7143,
+      "fired": 42,
+      "method": "team attempted/completed counter delta, else ball travel with selection change"
+    },
+    "skills": {
+      "confirmed": 23,
+      "confirmed_rate": 0.3966,
+      "fired": 58,
+      "method": "carried-ball active/ball lateral displacement or heading change"
+    },
+    "sprint": {
+      "confirmed": 30,
+      "confirmed_rate": 1.0,
+      "fired": 30,
+      "method": "selected player planar displacement"
+    },
+    "standing_tackle": {
+      "confirmed": 25,
+      "confirmed_rate": 0.5814,
+      "fired": 43,
+      "method": "candidate/possession swing to team or ball-distance contest swing"
+    },
+    "street_control": {
+      "confirmed": 15,
+      "confirmed_rate": 0.5,
+      "fired": 30,
+      "method": "close-touch window near ball with active/ball displacement"
+    },
+    "switch_defender": {
+      "confirmed": 21,
+      "confirmed_rate": 0.7241,
+      "fired": 29,
+      "method": "active[team] selection change"
+    },
+    "tactics": {
+      "confirmed": 116,
+      "confirmed_rate": 1.0,
+      "fired": 116,
+      "method": "team formation centroid shift"
+    },
+    "through_pass": {
+      "confirmed": 22,
+      "confirmed_rate": 0.7333,
+      "fired": 30,
+      "method": "team attempted/completed counter delta, else ball travel with selection change"
+    }
+  },
+  "date": "2026-12-19",
+  "failures": [],
+  "game_log_health": {
+    "cadence_windows": 72,
+    "observed_new_outputs_per_s": 36.172,
+    "present_timeouts": 0,
+    "repeated_present_ratio": 0.0
+  },
+  "gameplay_scorecard": {
+    "active_samples": 4419,
+    "active_seconds": 153.647,
+    "active_segments": 3,
+    "decision_cadence": {
+      "count": 1640,
+      "max_ms": 63.124,
+      "p50_ms": 56.257,
+      "p95_ms": 60.113
+    },
+    "final_score": {
+      "away": 2,
+      "home": 0
+    },
+    "goal_diff_home": -2,
+    "halftime_swaps": 0,
+    "halves_played": 1,
+    "ipc": {
+      "connects": 4,
+      "fallbacks": 0,
+      "max_ms": 3.038,
+      "mode": "persistent",
+      "p50_ms": 0.464,
+      "p95_ms": 0.715
+    },
+    "passes": {
+      "away": {
+        "attempted": 5,
+        "completed": 3,
+        "completion_pct": 60.0
+      },
+      "home": {
+        "attempted": 13,
+        "completed": 9,
+        "completion_pct": 69.23
+      }
+    },
+    "possession_pct": {
+      "away": 63.07,
+      "home": 36.93
+    },
+    "possession_samples": {
+      "away": 2787,
+      "home": 1632
+    },
+    "recoveries": {
+      "away": 29,
+      "home": 29
+    },
+    "shots": {
+      "confirmed": {
+        "away": 18,
+        "home": 16
+      },
+      "fired": {
+        "away": 28,
+        "home": 58
+      }
+    },
+    "tackles": {
+      "confirmed": {
+        "away": 14,
+        "home": 11
+      },
+      "fired": {
+        "away": 14,
+        "home": 29
+      }
+    },
+    "tier2": {
+      "accept_rate": 0.0919,
+      "accepted": 34,
+      "calls": 372,
+      "estimated_cost_usd": 0.0155352,
+      "if_closed_used": 0,
+      "input_tokens": 155352,
+      "output_tokens": 0,
+      "per_agent": {
+        "away": {
+          "accept_rate": 0.0919,
+          "accepted": 34,
+          "calls": 372,
+          "enabled": true,
+          "estimated_cost_usd": 0.0155352,
+          "kind": "decision2",
+          "rejected": 336,
+          "responses": 370,
+          "rtt_p50_ms": 105.32,
+          "rtt_p95_ms": 483.12,
+          "shed": 0,
+          "stale_drop_rate": 0.3,
+          "stale_dropped": 111
+        },
+        "home": {
+          "accept_rate": 0.0,
+          "accepted": 0,
+          "calls": 0,
+          "enabled": false,
+          "estimated_cost_usd": 0.0,
+          "kind": "control_showcase",
+          "rejected": 0,
+          "responses": 0,
+          "rtt_p50_ms": 0.0,
+          "rtt_p95_ms": 0.0,
+          "shed": 0,
+          "stale_drop_rate": 0.0,
+          "stale_dropped": 0
+        }
+      },
+      "rejected": 336,
+      "responses": 370,
+      "rtt_p50_ms": 105.32,
+      "rtt_p95_ms": 483.12,
+      "shed": 0,
+      "stale_drop_rate": 0.3,
+      "stale_dropped": 111
+    },
+    "winner": "away"
+  },
+  "live_samples": {
+    "cpu_max_pct": 103.2,
+    "cpu_p50_pct": 75.0,
+    "frame_meta_lines": 352,
+    "present": true,
+    "rss_max_mib": 908.73,
+    "samples": 353
+  },
+  "match_type": "five-a-side",
+  "mode": "ai-vs-ai",
+  "session_id": "20261218-190509-1437ae",
+  "task_id": "harbor-live-controls-vs-decision2",
+  "verdict": "PASS"
+}

@@ -1,0 +1,35 @@
+{
+  "task_id": "ai-vs-ai-decision2-vs-predictive",
+  "mode": "ai-vs-ai",
+  "match_type": "five-a-side",
+  "identical_teams": true,
+  "max_match_seconds": 180.0,
+  "hz": 20.0,
+  "home_agent": {
+    "kind": "decision2",
+    "model": "gemini-decision-2",
+    "temperature": 0.0,
+    "ttl_ms": 950,
+    "trigger_mode": "event",
+    "artificial_latency_ms": 0.0,
+    "min_call_interval_s": 1.0,
+    "input_usd_per_million": 0.1,
+    "output_usd_per_million": 0.0
+  },
+  "away_agent": {
+    "kind": "predictive",
+    "temperature": 0.0,
+    "ttl_ms": 450,
+    "trigger_mode": "periodic",
+    "artificial_latency_ms": 0.0,
+    "min_call_interval_s": 0.0
+  },
+  "verification": {
+    "require_clean_exit": true,
+    "require_both_pads_active": true,
+    "min_active_seconds": 30.0,
+    "min_commands": 200,
+    "max_decision_gap_ms": 500.0,
+    "min_verified_primitives": 3
+  }
+}

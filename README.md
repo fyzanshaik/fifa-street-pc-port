@@ -9,7 +9,7 @@
 A source-build Mac port by **[fyzanshaik](https://github.com/fyzanshaik)**, built on
 **[SamuelitoDaVila's ReStreet](https://github.com/samuelit0davila/fifa-street-pc-port)**.
 
-[Get started](#get-started) · [Architecture](#how-it-works) · [Controls](#keyboard-controls) · [Performance](#performance-and-fixes) · [Engineering log](LOG/PROGRESS.md)
+[Get started](#get-started) · [Architecture](#how-it-works) · [Controls](#keyboard-controls) · [Performance](#performance-and-fixes) · [Harbor AI Benchmarks](#harbor-style-ai-vs-ai-benchmarks) · [Engineering log](LOG/PROGRESS.md)
 
 </div>
 
@@ -31,9 +31,9 @@ reproducible Mac game is the foundation.
 | Gameplay and audio | The owner observed match stutter and audio dropouts. [Runtime tests](docs/MATCH-STUTTER.md) track both. |
 | Window resizing | Blank-window defect fixed; owner confirmed resizing works on the tested Mac |
 | Distribution | Source-build preview; no downloadable Mac game binary |
-| Performance | An experimental two-pad run averaged 21.8 new outputs/s in active play with full readback. Sustained 60 FPS remains unverified. |
+| Performance | **v2 stack (`R1+R3A+R4+R5`)**: live active play improved from 20.71 (`full`) to **29.10–34.52 new outputs/s** (`fast` 3-slot, peak 37.88 FPS, ~99.9% M5 GPU saturation, 0 capture fence stalls, −99.6% repeated presents). Default config remains `full` until broader visual validation. |
 | Intel Macs | Untested |
-| AI benchmarks | [One full agent-controlled offline match and restart](docs/AGENT-PLAY.md) verified. Deterministic replay and model comparisons remain open. |
+| AI benchmarks | **Experimental Harbor-style AI-vs-AI pipeline verified live**: zero-AI identical-team provisioning, 24-action football control compiler (`10/10` control families empirically confirmed), continuous keepalive daemon (<1 ms IPC), live `gemini-decision-2` vs `predictive` paired side-swapped matches (`2/2 PASS`), and standalone post-match verifier. Multi-match statistical significance (`N >= 10`) and deterministic replay remain open. |
 
 Tested on an **Apple M5 MacBook, 16 GB RAM, macOS 26.6.2**. Save/reload, every
 mode, multiple controllers and background/display transitions are not fully validated. See the
@@ -194,27 +194,110 @@ and broken-sounding audio. The main improvements were:
 | Shader-cache reload on Darwin | Reused persisted pipelines instead of resetting caches each launch |
 | Anchored guest clock | Preserved fractional ticks and removed a shared mutex from frequent clock reads |
 | Build, packaging and controls | Reproducible app builds, installation, arrow-key input and session logs |
+| **v2 Triple-buffered async readback (`R1`)** | Upgraded `fast` readback from 2 to 3 slots with targeted submission waits, eliminating hot-key full GPU drains |
+| **v2 Lock-free flat indirect dispatch (`R3` Tier A)** | Replaced mutex-guarded `unordered_map` lookups with demand-paged `mmap` atomic dispatch (**404×** faster at 6 threads, TSan-clean) |
+| **v2 Zero-churn capture staging & toast cap (`R4`)** | Persistent staging buffer + command pool + achievement toast throttle eliminated 593 capture fence stalls (5.55 s &rarr; 0 ms) and the 120 Hz toast repaint storm (502 &rarr; 2 active repeats) |
+| **v2 Event-driven guest fence hub & `mach_wait_until` (`R5`)** | Cross-dylib fence wakeups dropped **134 &rarr; 5.7 µs** p50; leeway-aware pacing cut 16.67 ms Darwin timer misses **70.7% &rarr; 1.56%** |
 
-Selected recorded results:
+Selected recorded results (Apple M5):
 
-| Measurement | Before | After |
+| Measurement | Before (`b2fe86f` `full`) | After (`v2` `fast`) |
 |---|---:|---:|
-| Repeated host presentations, overlay comparison | 20,101 | 2 |
-| Accumulated queue-acquisition wall time, overlay comparison | 72.600 s | 0.145 s |
-| Guest clock / host rate, one-reader fixture | 0.960726 | Approximately 1.0 |
+| Active gameplay new displayed outputs/s | 20.71 FPS (`49.87 ms` med) | **29.10–34.52 FPS** (`33.35 ms` med, 37.88 peak) |
+| Active repeated host presents (incl. achievement toast) | 502 | **0–2** (`−99.6%`) |
+| `presenter_fence_wait >= 1 ms` (with capture active) | 593 (`5,552 ms`) | **0 (`0.0 ms`)** |
+| Hot-key `Vulkan resolve wait` log lines | 846 | **46** (0 active hot-key stalls) |
+| Indirect dispatch 6-thread microbenchmark (offline) | 601.9 ns | **1.49 ns (`404.1×`)** |
+| Fence wakeup p50 microbenchmark (offline) | 134.0 µs | **5.7 µs** |
+| Inter-burst agent decision gap (live match) | 5,052 ms (15 s bursts) | **57–74 ms max** (`0.48 ms` keepalive IPC p50) |
 
-The latest late main-menu sample measured **24.565 new displayed outputs/sec**
-with **zero backend-inserted audio silence**. Host redraws can repeat a frame,
-so this is not a simulation-FPS measurement or proof of 60 FPS. Zero inserted
-silence does not prove perfect physical playback. Comparisons span separate
-runs with different screen/cache conditions; they are not a controlled match
-benchmark.
+Host redraws can repeat a frame, so new-output cadence is distinct from simulation
+tick rate and is not proof of sustained 60 FPS. Shipped config retains
+`readback_resolve="full"` by default; pass `--readback-resolve fast --spin-sleep`
+to opt into the v2 `fast` path during isolated testing. Read
+[LOG/PROGRESS.md](LOG/PROGRESS.md) and
+[20261218-v2-perf-and-decision-models.json](LOG/evidence/20261218-v2-perf-and-decision-models.json)
+for full provenance, audio-window caveats and offline vs live separation.
 
-Read the [measurement comparisons](LOG/PROGRESS.md#selected-comparable-measurements)
-and [sanitized evidence](LOG/evidence/macos-measurements.json) for provenance,
-failed experiments and limits. The [Mac checkpoints](docs/MACOS-CHECKPOINTS.md)
-track the upstream backports and performance experiments. Occasional slowdown
-remains unexplained.
+## Harbor-style AI-vs-AI benchmarks
+
+The experimental benchmark harness treats each FIFA Street match as a
+self-contained Harbor-style task: **deterministic zero-AI environment
+provisioning &rarr; kickoff agent warm-up &rarr; uninterrupted 20 Hz dual-pad
+gameplay &rarr; immutable post-match verification**.
+
+```mermaid
+flowchart LR
+    Spec["tasks/*.json<br/>MatchTaskSpec"] --> Prov["Zero-AI Provisioner<br/>match_provisioner.py"]
+    Prov --> Kickoff["Kickoff Warm-Up<br/>24 Football Actions + 5 Roles"]
+    Kickoff --> T1["Tier 1: 20 Hz Reflex + Action Compiler<br/>&lt;1 ms Keepalive Unix IPC"]
+    T1 <--> T2["Tier 2: Async Event-Triggered AI<br/>gemini-decision-2 / DeepSeek LLM"]
+    T1 --> Ver["Standalone Post-Match Verifier<br/>verify-match-task.py &rarr; verification.json"]
+```
+
+### Architecture and verified components
+
+- **Full Xbox 360 Football Action Interface (`scripts/restreet_env/football_actions.py`):**
+  Exposes **24 semantic football actions** compiled onto `stream_pair` (movement,
+  sprint `RT`, Street Ball Control `LT`, charged short/through/lob/flair/give-and-go
+  passes `A`/`Y`/`X`/`LB+A`, charged & flair shots `B`/`LB+B`, `RB` flick-up,
+  heading-relative right-stick skills `RX/RY`, defensive `LT` jockey, `A`/`LT+RT`
+  contain, `X` standing tackle, `LB` switch defender, `Y` rush keeper, `DPad`
+  tactics) plus persistent 5-role recognition (`GK/FIXO/LW/RW/PIVOT`). All **10/10**
+  required control families (`20/21` fired primitives) were empirically confirmed
+  in live match telemetry ([evidence](LOG/evidence/20261219-harbor-live-controls-vs-decision2.json)).
+- **Deterministic Zero-AI Provisioner (`scripts/restreet-setup-match.py`):**
+  Uses coarse perceptual frame signatures and top-right EA-offline-banner
+  detection (zero LLM calls) to drive cold boot &rarr; Hit the Streets &rarr;
+  5-a-Side / Custom Match &rarr; Select Sides (`Pad 0` Home + `Pad 1` Away) &rarr;
+  identical teams (`Chicago Fire` vs `Chicago Fire`) &rarr; live `phase=12`
+  kickoff (`0` retries across verified back-to-back runs). Fails loudly with
+  `dual_side_not_assigned` if `active[1] < 0` in `ai-vs-ai` mode.
+- **Decoupled Two-Tier Async Agents (`scripts/restreet-task.py`):**
+  Supports `decision2` (Google `POST /v1beta/decisions`, zero output tokens,
+  keepalive HTTPS, rate-limit backoff & RTT circuit breaker), `llm`
+  (OpenAI-compatible / DeepSeek endpoints using the cached kickoff warm-up
+  prompt), `predictive` (`A1+A4` local physics/lane/pre-aim controller), `rule`,
+  and `control_showcase`. Automatically nudges post-goal `phase=2` kickoffs and
+  detects halftime end changes.
+- **Standalone Post-Match Verifier (`scripts/verify-match-task.py`):**
+  Grades completed sessions from immutable logs (`result.json`, `session.json`,
+  `pitch-positions.jsonl`, `task-run.json`, `action-effects.jsonl`, `game.log`)
+  into a deterministic `verification.json` (`PASS`/`FAIL`).
+
+### Run a zero-touch Harbor benchmark suite
+
+Validate task specs offline (never launches the game):
+
+```sh
+python3 scripts/restreet-bench-suite.py --check-only tasks/*.json
+```
+
+Run an isolated zero-touch AI-vs-AI match (`gemini-decision-2` vs `predictive`,
+identical teams, disposable saves/caches, graceful shutdown + post-match
+verification):
+
+```sh
+python3 scripts/restreet-bench-suite.py \
+  tasks/ai-vs-ai-decision2-vs-predictive.json \
+  --app "build/macos/out/FIFA Street.app" \
+  --readback-resolve fast --spin-sleep \
+  --home-api-key-file "/path/to/gemini-api-key-file"
+```
+
+Ready-to-run task specs in `tasks/`:
+- `tasks/ai-vs-ai-decision2-vs-predictive.json` & `tasks/ai-vs-ai-predictive-vs-decision2.json` (paired side-swapped mirror)
+- `tasks/ai-vs-ai-decision2-vs-decision2.json` (live Decision-2 mirror duel)
+- `tasks/ai-vs-ai-decision2-vs-deepseek.json` & `tasks/ai-vs-ai-deepseek-vs-deepseek.json` (Decision Model & DeepSeek LLM duels)
+- `tasks/ai-vs-ai-controls-showcase.json` (24-action football control regression test)
+- `tasks/ai-vs-cpu-decision2.json` (AI-vs-CPU benchmark)
+
+Early paired side-swapped `N=2` live result (`Chicago Fire` vs `Chicago Fire`,
+[sanitized evidence](LOG/evidence/20261219-harbor-paired-decision2-vs-predictive.json)):
+`2/2 PASS (10/10 checks)`, `gemini-decision-2` led **2–1** on aggregate goals
+and **81.5% vs 68.8%** pass completion at **`$0.013` per match** (~33.8 FPS,
+`54.6 ms` p50 / `60.3 ms` max decision gap). Larger paired sets (`N >= 10`) are
+required for statistical significance.
 
 ## Play from a shell or agent
 
@@ -284,7 +367,7 @@ Newer Windows SDK changes require separate Mac validation before adoption.
 ## Credits
 
 - **[SamuelitoDaVila](https://github.com/samuelit0davila/fifa-street-pc-port)** — original ReStreet port, Windows installer and launcher.
-- **[fyzanshaik](https://github.com/fyzanshaik)** — macOS fork, project direction, manual gameplay checks and agent-benchmark goal; development assisted by OpenAI Codex and OpenCode with DeepSeek.
+- **[fyzanshaik](https://github.com/fyzanshaik)** — macOS fork, project direction, manual gameplay checks and agent-benchmark goal; development assisted by OpenAI Codex, Google Antigravity (Gemini), and OpenCode with DeepSeek.
 - **Emran_Ahm3d** — upstream investigations into patch line endings, module registration, game-data paths, FootballCompEng boundaries and resource-compiler compatibility.
 - **[ReXGlue](https://github.com/rexglue/rexglue-sdk)** and **[Xenia](https://github.com/xenia-project/xenia)** — recompilation and runtime foundations.
 - **SDL, Vulkan, MoltenVK, LLVM, CMake, Ninja and other dependencies** — their respective authors and license notices.
