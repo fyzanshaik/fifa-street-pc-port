@@ -29,6 +29,48 @@ main-menu measurements are about 25 new displayed outputs/s, not proof of 60 FPS
 or a measurement of simulation tick rate. Good gameplay is a human observation,
 not an unattended full-match regression suite.
 
+## December 18 — live two-pad regulation check
+
+One authorized 600-second session ran at 08:05 UTC using the reviewed
+private bundle and controller revision `be8fa26`. Used disposable saves,
+guest output and two virtual pads. Chicago Fire and Chivas USA played
+both three-minute halves, changing ends at halftime. Confirmed both goals
+and the 1–1 score at 0:00. The game offered Resume Match. Stopped there
+without playing extra time. Both game and supervisor exited 0 after
+562.899 s without a forced stop. See the
+[sanitized record](evidence/20261218-dual-regulation.json) and
+[audio and presentation results](../docs/MATCH-STUTTER.md#two-pad-regulation-check).
+
+Twenty rule-based bursts issued 3,935 paired updates. All acknowledged
+neutral release. Four stopped at phase changes and one stopped on stale
+data. The publication after sequence 2768 took 76.3 ms, longer than one
+66 ms policy cycle. Kept the guard and checked the state before continuing.
+Menus, kickoffs and burst boundaries were supervised. No model comparison,
+human input recording or deterministic replay was attempted.
+
+Filtered the sampler's full position records to the first through last
+acknowledgement of each burst using paired UTC and monotonic timestamps.
+In 7,771 samples the near-ball stationary proxy peaked at 0.066 s for
+Chicago and 0.243 s for Chivas. Including gaps between bursts, Chivas
+reached 5.052 s. The agent still needs continuous decisions during play.
+
+The geometry check credited 11 trajectories. One was an outfield pass by
+slot 8 to 9. Both kickoff formations showed slots 0 and 5 at their own
+goals. Rechecking the recorded spans against those slots left five
+distributions per side. Each included ball travel, a switch to a nearby
+teammate and one increment to both pass counters. Added a reporting-only
+`--keeper-slots` option and separated unconfirmed trajectories. Replayed
+all 11 using each request publication as the time anchor. This reporting
+change was verified offline only. The controller behavior did not change.
+
+Ran `bash scripts/test-restreet.sh "$app"` before and after, plus
+`python3 scripts/test-match-host-health.py` and
+`python3 scripts/test-diagnose-match-stutter.py`. All passed, including
+40 duel tests after the correction. Used `diagnose-match-sample.py` with
+`--positions --host-health --interval 1`, then `restreet-audio-windows.py`
+and `restreet-tempo.py` on local traces. No missed publications or probe
+errors. Keep full readback and the normal profile unchanged.
+
 ## December 18 — keeper and audio verification
 
 The continuous policy could request a pass without knowing whether the
@@ -46,8 +88,8 @@ than the earlier replay. No stretch contained an attempt counter change,
 and none scored a completion. A separate positive trajectory check on the
 22:56:45 trace from sequence 4110 identified a ground pass from slot 5
 to slot 9 at 4132. That check used the first publication as the time
-anchor without attributing the pass to any input. New live keeper delivery
-remains unverified. No game was launched for this offline review.
+anchor without attributing the pass to any input. This offline review
+preceded the live check above.
 
 The sampler can now save positions from its existing ring reads. Replayed
 the 23:06:07 final ring in temporary storage. All 1,024 rows matched the

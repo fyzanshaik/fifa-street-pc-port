@@ -450,10 +450,11 @@ def _finish(summary, ok, reason, command_times):
     return summary
 
 
-def _keeper_evidence(path, requests, last_seq, home_attack):
+def _keeper_evidence(path, requests, last_seq, home_attack, keeper_slots=None):
     """Inspect the ring once, after release. Never wait for another frame."""
     report = {"scope": "telemetry_only", "acknowledged_pulses": len(requests),
-              "passes": [], "reason": "no_request"}
+              "keeper_slots": keeper_slots, "passes": [],
+              "unconfirmed_passes": [], "reason": "no_request"}
     if not requests:
         return report
     first_seq = requests[0][0]
@@ -513,14 +514,17 @@ def _keeper_evidence(path, requests, last_seq, home_attack):
         report["reason"] = result["reason"]
         if result["ok"]:
             counted.add(key)
-            report["passes"].append({
+            # An outfielder can also meet the held-ball geometry. Attribute
+            # a trajectory only to the operator's observed slot for this team.
+            matched = keeper_slots is not None and result["actor"] == keeper_slots[team]
+            report["passes" if matched else "unconfirmed_passes"].append({
                 "team": team, "request_seq": seq,
                 "end_seq": window[result["samples"] - 1]["seq"],
                 **{k: result[k] for k in ("actor", "receiver", "ball_move",
                    "receiver_distance", "attempted_delta", "completed_delta")},
             })
     if counted:
-        report["reason"] = "observed"
+        report["reason"] = "observed" if report["passes"] else "unconfirmed_role"
     return report
 
 
@@ -753,7 +757,7 @@ def run_duel(args, policy_fn=None):
             if policy_fn is choose_continuous_action:
                 summary["keeper"] = _keeper_evidence(
                     directory / S.PITCH_FILE_NAME, keeper_requests,
-                    summary["seq"], args.home_attack)
+                    summary["seq"], args.home_attack, getattr(args, "keeper_slots", None))
 
 
 def build_parser():
@@ -765,6 +769,9 @@ def build_parser():
     parser.add_argument("--flip-z", action="store_true")
     parser.add_argument("--continuous", action="store_true", default=False,
                         help="stream lease-refreshed paired controls at ~15 Hz")
+    parser.add_argument("--keeper-slots", type=int, nargs=2, choices=range(P.PLAYER_COUNT),
+                        metavar=("HOME", "AWAY"),
+                        help="keeper slots observed at kickoff, for reporting only")
     return parser
 
 

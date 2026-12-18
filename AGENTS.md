@@ -135,8 +135,10 @@ are live. For active play on Adidas Z5, use the [local play loop](docs/AGENT-PLA
 Confirm both selected players, sides and direction first. Use a single
 `--continuous` client for at most 15 seconds at a time. Check `release_all`
 and the current state before another burst. Stream acknowledgements alone
-do not prove driver reads. For the built-in policy, inspect `keeper.passes`
-separately from `keeper.acknowledged_pulses`. Replaying old positions tests
+do not prove driver reads. For the built-in policy, check each keeper's
+slot at kickoff and after a change of ends. Supply `--keeper-slots HOME AWAY`
+only if both are known. Inspect `keeper.passes` separately from
+`keeper.unconfirmed_passes` and `keeper.acknowledged_pulses`. Replaying old positions tests
 decisions only. Report a live distribution only with a new trajectory and
 both pass counters increasing. The local loop uses rules. Keep these results separate from
 [model comparisons](docs/AGENT-EXPERIMENT.md). Never queue menu navigation.

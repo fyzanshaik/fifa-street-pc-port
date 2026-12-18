@@ -1,0 +1,137 @@
+{
+  "session_utc": "2026-12-18T08:05:00Z",
+  "controller_revision": "be8fa26",
+  "setup": {
+    "machine": "Apple Silicon on battery",
+    "game": "offline five-a-side on Adidas Z5",
+    "cache": "fresh",
+    "readback": "full",
+    "spin_sleep": true,
+    "diagnostics": [
+      "telemetry",
+      "continuous guest capture",
+      "runtime",
+      "sync timing",
+      "positions",
+      "host health"
+    ]
+  },
+  "regulation": {
+    "teams": [
+      "Chicago Fire",
+      "Chivas USA"
+    ],
+    "halftime": [
+      0,
+      0
+    ],
+    "score": [
+      1,
+      1
+    ],
+    "shots_on_target": [
+      7,
+      5
+    ],
+    "possession_pct": [
+      51,
+      49
+    ],
+    "attempted_passes": [
+      26,
+      28
+    ],
+    "completed_passes": [
+      20,
+      24
+    ],
+    "extra_time_played": false,
+    "screen": "0:00 Resume Match panel after second half"
+  },
+  "control": {
+    "method": "local rule-based policies in separate bursts, supervised menus and kickoffs",
+    "bursts": 20,
+    "paired_updates": 3935,
+    "median_burst_hz": 15.147,
+    "stops": {
+      "stale": 1,
+      "time_budget": 15,
+      "phase_changed": 4
+    },
+    "neutral_acknowledged": 20,
+    "per_update_driver_reads_measured": false
+  },
+  "keeper_review": {
+    "basis": "Kickoff slots at both ends, checked offline against qualifying trajectories. No player role field in telemetry.",
+    "slots_by_team": [
+      0,
+      5
+    ],
+    "geometry_pulses": 94,
+    "trajectories": 11,
+    "matched_by_team": [
+      5,
+      5
+    ],
+    "excluded_outfielder_request_sequences": [
+      10654
+    ],
+    "attribution_to_specific_pulse": false
+  },
+  "tempo": {
+    "scope": "first to last stream acknowledgement per burst, with continuity checks",
+    "samples": 7771,
+    "longest_stationary_proxy_seconds": [
+      0.065824,
+      0.243197
+    ],
+    "whole_trace_longest_stationary_proxy_seconds": [
+      0.140525,
+      5.051787
+    ]
+  },
+  "pitch": {
+    "sample_count": 15679,
+    "missed": 0,
+    "active": {
+      "duration_s": 357.907,
+      "intervals": 10763,
+      "publications": 10768,
+      "runs": 5
+    },
+    "active_publications_per_s": 30.07,
+    "longest_active_interval_ms": 91.759
+  },
+  "presentation": {
+    "complete_active_reports": 66,
+    "seconds": 331.902,
+    "presents": 7351,
+    "repeats": 502,
+    "new_outputs_per_s": 20.64,
+    "longest_new_frame_gap_ms": 216.819
+  },
+  "audio": {
+    "active_put_failures": 0,
+    "active_silence_blocks": 0,
+    "excluded_silence_blocks": 32,
+    "lifetime_silence_blocks": 32,
+    "max_callback_duration_ms": 0.09,
+    "max_window_callback_gap_ms": 28.017,
+    "max_window_submit_gap_ms": 43.756,
+    "min_window_queue": 0,
+    "reports": 558,
+    "startup_silence_blocks": 0,
+    "streams": 1,
+    "unclassified_silence_blocks": 32,
+    "valid_windows": 349
+  },
+  "physical_sound_measured": false,
+  "exit": {
+    "limit_s": 600,
+    "elapsed_s": 562.899,
+    "forced": false,
+    "child_status": 0,
+    "supervisor_status": 0,
+    "sampler_status": 0
+  }
+}

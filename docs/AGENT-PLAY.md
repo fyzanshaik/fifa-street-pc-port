@@ -200,13 +200,23 @@ the packet values acknowledge bridge updates. The driver-read counters
 remain zero because the client does not wait for each press and release.
 Use the slower paired mode for that test.
 
+For keeper attribution, identify the two players at their own goals in the
+kickoff pitch sample and check the teams against the game view. Add
+`--keeper-slots HOME AWAY` to the continuous command with the observed
+player slot numbers, in team order. Chicago and Chivas used `--keeper-slots 0 5`
+in the December 18 match. Recheck at halftime and after substitutions.
+This option only affects reporting. Omit it if either role is unclear.
+
 The built-in continuous policy aims for an open teammate when the selected
 player appears to hold the ball near their own goal. Read the `keeper`
 summary after release. `acknowledged_pulses` counts accepted A requests,
 including retries. Each entry in `passes` requires ball travel, selection
 and proximity of a new teammate candidate, and exactly one added attempt
 and completion. Retries cannot count the same completion twice. This is
-telemetry evidence only. The ring has no keeper role field, and these
+telemetry evidence only. The ring has no keeper role field. Outfield
+players can meet the same geometry, so `passes` requires a matching
+operator-supplied slot for that team. Other qualifying trajectories go
+to `unconfirmed_passes`, including all when slots are omitted. These
 observations cannot establish which pulse caused the pass.
 
 Only publications through the last accepted observation are available

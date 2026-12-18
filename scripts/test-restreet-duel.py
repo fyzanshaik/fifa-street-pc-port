@@ -278,6 +278,8 @@ class DuelTests(unittest.TestCase):
             argv.append("--flip-z")
         if opts["continuous"]:
             argv.append("--continuous")
+        if opts.get("keeper_slots") is not None:
+            argv.extend(["--keeper-slots", *map(str, opts["keeper_slots"])])
         args = subject.build_parser().parse_args(argv)
         with patch.object(subject.P, "read", side_effect=pitch.read), \
                 patch.object(S, "send_control_request", side_effect=do_send):
@@ -1065,6 +1067,7 @@ class DuelTests(unittest.TestCase):
         with patch.object(subject.P, "history", side_effect=history), \
                 patch.object(subject.time, "clock_gettime_ns", side_effect=timestamp):
             summary, _, _ = self._run(continuous=True, samples=rows,
+                                       keeper_slots=(3, 1),
                                        release_response=release)
         self.assertEqual(events, ["neutral", "history"])
         self.assertTrue(summary["ok"], summary)
@@ -1076,6 +1079,25 @@ class DuelTests(unittest.TestCase):
         self.assertEqual((result["actor"], result["receiver"]), (3, 1))
         self.assertEqual((result["request_seq"], result["end_seq"]), (1, 5))
         self.assertEqual(summary["driver_reads"]["pad0"]["press"], 0)
+
+    def test_outfielder_trajectory_is_not_a_keeper_pass(self):
+        # In the live second half, away 8 passed to 9 with keeper 5 on the pitch.
+        rows = [make_keeper_sample(seq=i, team=1) for i in (1, 2)]
+        for row in rows:
+            for player in row["players"]:
+                if player[1] == 1:
+                    player[0] = {0: 5, 1: 9, 2: 7, 3: 8, 4: 6}[player[0]]
+            row.update(active=[0, 8], handler=8, candidate_slot=8)
+        rows[1].update(active=[0, 9], candidate_slot=9, handler=9,
+                       ball=[10., 0., 0.], attempted=[0, 1], completed=[0, 1])
+        for slots in (None, [0, 5], [8, 5], [0, 8]):
+            with self.subTest(slots=slots), patch.object(subject.P, "history", return_value=rows):
+                report = subject._keeper_evidence(
+                    None, [(1, 1, BASE_NS + 34_000_000, 0)], 2, "left", slots)
+                matched = slots == [0, 8]
+                self.assertEqual(len(report["passes"]), int(matched))
+                self.assertEqual(len(report["unconfirmed_passes"]), int(not matched))
+                self.assertEqual(report["reason"], "observed" if matched else "unconfirmed_role")
 
     def test_keeper_requires_continuous_play_and_stable_pre_send_pose(self):
         for change in (dict(phase=2), dict(paused=1), dict(rejected=1),

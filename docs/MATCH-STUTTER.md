@@ -2,6 +2,26 @@
 
 ## December 18 review
 
+### Two-pad regulation check
+
+The 08:05 UTC session on December 18 ran both three-minute halves on
+battery with full readback and spin sleeps. The 66 complete presentation
+reports during active play covered 331.902 s. They recorded 7,351 presents
+including 502 repeats, giving **20.64 new outputs/s**. The longest reported
+gap was **216.819 ms**. Pitch publication averaged 30.07/s over 357.907 s
+of active play. These are different measurements. Frame pacing remains
+an open issue.
+
+All 349 qualifying audio intervals had zero inserted silence blocks and
+zero put failures. The longest submission gap was 43.756 ms, the longest
+callback gap 28.017 ms and the minimum queue depth zero. Of 32 inserted
+blocks in the complete process trace, 18 fell in two halftime reports,
+two in an end-of-regulation report and 12 in the final report spanning
+shutdown. Those reports were outside measured active play. Physical sound
+was unmeasured. See [the session record](../LOG/evidence/20261218-dual-regulation.json).
+
+### Earlier comparisons
+
 The owner reported match stutter and intermittent audio breakup. A short
 menu test cannot establish how a full pitch performs. These are isolated
 five-a-side experiments on the same Apple Silicon Mac, with cold session
