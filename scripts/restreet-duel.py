@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from restreet_env import pass_evidence
 from restreet_env import pitch as P
 from restreet_env import session as S
 
@@ -173,25 +174,24 @@ def _open_forward_target(active_slot, origin, players, opponents,
     return target
 
 
-def _keeper_distribution_target(team, active_slot, origin, ball, sample,
-                                players, opponents, attack_x):
-    px, _py, pz = origin
-    bx, by, bz = ball
-    own_goal_x = -attack_x * GOAL_X
-    if abs(px - own_goal_x) > KEEPER_OWN_GOAL_DEPTH:
-        return None
-    if not KEEPER_BALL_MIN_HEIGHT <= by <= KEEPER_BALL_MAX_HEIGHT:
-        return None
-    if math.hypot(px - bx, pz - bz) > KEEPER_CLOSE_XZ:
-        return None
-    if not (
-        sample["handler"] == active_slot
-        and sample["candidate_team"] == team
-        and sample["candidate_slot"] == active_slot
-    ):
-        return None
-    return _open_forward_target(
-        active_slot, origin, players, opponents, attack_x, KEEPER_PASS_RANGE)
+def _attack_x(team, home_attack):
+    return 1.0 if (home_attack == "left") == (team == 0) else -1.0
+
+
+def _keeper_pose(team, sample, attack_x):
+    """Held-ball geometry near the team's goal. The ring has no role ID."""
+    slot = sample["active"][team]
+    if (slot < 0 or sample["handler"] != slot or sample["candidate_team"] != team
+            or sample["candidate_slot"] != slot):
+        return False
+    bx, by, bz = sample["ball"]
+    for player, side, px, py, pz in sample["players"]:
+        if player == slot and side == team:
+            return (abs(px + attack_x * GOAL_X) <= KEEPER_OWN_GOAL_DEPTH
+                    and KEEPER_BALL_MIN_HEIGHT <= by <= KEEPER_BALL_MAX_HEIGHT
+                    and math.hypot(px - bx, pz - bz) <= KEEPER_CLOSE_XZ
+                    and math.dist((px, py, pz), sample["ball"]) <= NEAR_BALL)
+    return False
 
 
 def choose_continuous_action(team, sample, home_attack, flip_z, step):
@@ -214,8 +214,7 @@ def choose_continuous_action(team, sample, home_attack, flip_z, step):
 
     active_distance = ball_distance((px, py, pz))
     nearest_slot = min(players, key=lambda slot: ball_distance(players[slot]))
-    attack_x = (1.0 if home_attack == "left" else -1.0) * (
-        1.0 if team == 0 else -1.0)
+    attack_x = _attack_x(team, home_attack)
     goal_x, goal_z = attack_x * GOAL_X, GOAL_Z
     goal_distance = math.hypot(goal_x - px, goal_z - pz)
     opponent_ball_distance = min(ball_distance(pos) for pos in opponents)
@@ -235,9 +234,10 @@ def choose_continuous_action(team, sample, home_attack, flip_z, step):
         origin = (px, py, pz)
         open_target = _open_forward_target(
             active_slot, origin, players, opponents, attack_x, PASS_RANGE)
-        keeper_target = _keeper_distribution_target(
-            team, active_slot, origin, (bx, by, bz), sample,
-            players, opponents, attack_x)
+        keeper_target = None
+        if _keeper_pose(team, sample, attack_x):
+            keeper_target = _open_forward_target(
+                active_slot, origin, players, opponents, attack_x, KEEPER_PASS_RANGE)
         lx, ly = _stick_to(px, pz, goal_x, goal_z, flip_z)
         if keeper_target is not None:
             tx, _ty, tz = keeper_target
@@ -450,6 +450,80 @@ def _finish(summary, ok, reason, command_times):
     return summary
 
 
+def _keeper_evidence(path, requests, last_seq, home_attack):
+    """Inspect the ring once, after release. Never wait for another frame."""
+    report = {"scope": "telemetry_only", "acknowledged_pulses": len(requests),
+              "passes": [], "reason": "no_request"}
+    if not requests:
+        return report
+    first_seq = requests[0][0]
+    try:
+        rows = P.history(path, first_seq, last_seq)
+    except (OSError, ValueError):
+        report["reason"] = "history_unavailable"
+        return report
+    # One distribution can take several pulses. Count a completed pass only
+    # once, even when several windows contain the same counter transition.
+    counted = set()
+    for seq, team, sent_ns, rejected in requests:
+        start = seq - first_seq
+        anchor = rows[start]
+        key = (team, anchor["completed"][team])
+        if key in counted:
+            continue
+        actor = anchor["active"][team]
+        if anchor["rejected"] != rejected:
+            report["reason"] = "rejected_changed"
+            continue
+        if not 0 <= sent_ns - anchor["monotonic_ns"] <= P.MAX_AGE_NS:
+            report["reason"] = "stale_anchor"
+            continue
+        window = []
+        boundary = None
+        for row in rows[start:]:
+            if row["phase"] != ONLY_PHASE or row["paused"]:
+                boundary = "play_interrupted"
+                break
+            if window and row["monotonic_ns"] - window[-1]["monotonic_ns"] > 150_000_000:
+                boundary = "publication_gap"
+                break
+            if row["monotonic_ns"] <= sent_ns and (
+                    row["active"][team] != actor
+                    or not _keeper_pose(team, row, _attack_x(team, home_attack))
+                    or row["attempted"] != anchor["attempted"]
+                    or row["completed"] != anchor["completed"]):
+                window.clear()
+                break
+            window.append(row)
+            if row["monotonic_ns"] - sent_ns > pass_evidence.MAX_WINDOW_NS:
+                break
+        if not window:
+            report["reason"] = boundary or "anchor_changed"
+            continue
+        if window[-1]["monotonic_ns"] <= sent_ns:
+            if report["reason"] == "no_request":
+                report["reason"] = boundary or "no_post_sample"
+            continue
+        # A long stall can generate dozens of overlapping pulse windows.
+        # Avoid decoding every player repeatedly when no attempt was recorded.
+        if all(r["attempted"][team] == anchor["attempted"][team] for r in window):
+            report["reason"] = boundary or "no_attempt"
+            continue
+        result = pass_evidence.evaluate_trajectory(window, team=team, sent_ns=sent_ns)
+        report["reason"] = result["reason"]
+        if result["ok"]:
+            counted.add(key)
+            report["passes"].append({
+                "team": team, "request_seq": seq,
+                "end_seq": window[result["samples"] - 1]["seq"],
+                **{k: result[k] for k in ("actor", "receiver", "ball_move",
+                   "receiver_distance", "attempted_delta", "completed_delta")},
+            })
+    if counted:
+        report["reason"] = "observed"
+    return report
+
+
 def run_duel(args, policy_fn=None):
     continuous = bool(getattr(args, "continuous", False))
     ttl_ms = STREAM_TTL_MS if continuous else HOLD_MS
@@ -460,6 +534,7 @@ def run_duel(args, policy_fn=None):
     if policy_fn is None:
         policy_fn = choose_continuous_action if continuous else choose_action
     command_times = []
+    keeper_requests = []
     summary = {
         "ok": False, "session": getattr(args, "session", None),
         "commands": 0, "cadence_hz": 0.0, "cadence_ms": 0.0,
@@ -630,6 +705,10 @@ def run_duel(args, policy_fn=None):
                         payload = {
                             "cmd": "pair", "first": first, "second": second,
                         }
+                    # Use the publisher's clock domain, which can differ from
+                    # Python's monotonic() on macOS after a system sleep.
+                    if continuous:
+                        sent_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
                     response = S.send_control_request(
                         socket_path, payload,
                         timeout=min(remaining, PAIR_TIMEOUT_SECONDS))
@@ -643,6 +722,11 @@ def run_duel(args, policy_fn=None):
                 if not response_ok:
                     ok, reason = False, "input_error"
                     break
+                if continuous and policy_fn is choose_continuous_action:
+                    for team, action in enumerate((first, second)):
+                        if action["buttons"] == "A" and _keeper_pose(
+                                team, raw, _attack_x(team, args.home_attack)):
+                            keeper_requests.append((raw["seq"], team, sent_ns, raw["rejected"]))
                 if not continuous:
                     for pad, key in (("pad0", "first"), ("pad1", "second")):
                         driver = response[key]["driver_read"]
@@ -666,6 +750,10 @@ def run_duel(args, policy_fn=None):
                 if summary.get("ok") is True:
                     summary["reason"] = "release_failed"
                 summary["ok"] = False
+            if policy_fn is choose_continuous_action:
+                summary["keeper"] = _keeper_evidence(
+                    directory / S.PITCH_FILE_NAME, keeper_requests,
+                    summary["seq"], args.home_attack)
 
 
 def build_parser():

@@ -529,10 +529,11 @@ def compact_pitch_row(row):
 def drain_pitch(pitch_path, last_seq):
     """Drain new pitch ring records without modifying the file.
 
-    Returns ``(rows, new_last_seq, latest_seq, status, rejected, missed_added)``.
+    Returns ``(rows, new_last_seq, latest_seq, status, rejected, missed_added,
+    raw_rows)`` where ``raw_rows`` are the unchanged ``pitch.history`` dicts.
     """
     if not _regular_file_exists(pitch_path):
-        return [], last_seq, None, "missing", 0, 0
+        return [], last_seq, None, "missing", 0, 0, []
     try:
         fd = pitch_telemetry._open_regular(pitch_path)
         try:
@@ -540,18 +541,18 @@ def drain_pitch(pitch_path, last_seq):
         finally:
             os.close(fd)
     except FileNotFoundError:
-        return [], last_seq, None, "missing", 0, 0
+        return [], last_seq, None, "missing", 0, 0, []
     except (OSError, ValueError) as exc:
-        return [], last_seq, None, str(exc) or "unreadable", 0, 0
+        return [], last_seq, None, str(exc) or "unreadable", 0, 0, []
 
     if latest_seq == 0:
-        return [], last_seq, 0, "no_sample", rejected, 0
+        return [], last_seq, 0, "no_sample", rejected, 0, []
 
     if last_seq > latest_seq:
         last_seq = 0
 
     if latest_seq <= last_seq:
-        return [], last_seq, latest_seq, "ok", rejected, 0
+        return [], last_seq, latest_seq, "ok", rejected, 0, []
 
     missed_added = 0
     first = last_seq + 1 if last_seq > 0 else 1
@@ -568,7 +569,8 @@ def drain_pitch(pitch_path, last_seq):
         try:
             history = pitch_telemetry.history(pitch_path, first, latest_seq)
             rows = [compact_pitch_row(row) for row in history]
-            return rows, latest_seq, latest_seq, "ok", rejected, missed_added
+            return (rows, latest_seq, latest_seq, "ok", rejected, missed_added,
+                    history)
         except ValueError as exc:
             last_error = str(exc) or "invalid"
             try:
@@ -581,7 +583,7 @@ def drain_pitch(pitch_path, last_seq):
                 last_error = str(header_exc) or last_error
                 break
             if latest_seq <= last_seq:
-                return [], last_seq, latest_seq, "ok", rejected, missed_added
+                return [], last_seq, latest_seq, "ok", rejected, missed_added, []
             oldest_available = latest_seq - pitch_telemetry.SLOT_COUNT + 1
             if first < oldest_available:
                 if last_seq > 0:
@@ -590,7 +592,18 @@ def drain_pitch(pitch_path, last_seq):
                 first = oldest_available
             if first < 1:
                 first = 1
-    return [], last_seq, latest_seq, last_error, rejected, missed_added
+    return [], last_seq, latest_seq, last_error, rejected, missed_added, []
+
+
+def _open_positions_output(path):
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    fd = os.open(os.fspath(path), flags, 0o600)
+    try:
+        return os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
 
 
 def _sleep_until(target, monotonic_fn, sleep_fn, should_interrupt):
@@ -605,7 +618,7 @@ def run_sampler(pid, session_dir, out_dir, seconds=60.0, interval=1.0,
                 ps_proc_fn=None, ps_threads_fn=None,
                 monotonic_fn=time.monotonic, mono_ns_fn=_default_mono_ns,
                 sleep_fn=time.sleep, should_interrupt=None, wall_fn=_default_wall,
-                host_health=False, host_health_fn=None):
+                host_health=False, host_health_fn=None, positions=False):
     if ps_proc_fn is None:
         ps_proc_fn = sample_proc
     if host_health_fn is None:
@@ -626,9 +639,14 @@ def run_sampler(pid, session_dir, out_dir, seconds=60.0, interval=1.0,
     console_log_path = (
         session_path / "console.log" if session_path is not None else None)
 
-    live_handle = live_path.open("w", encoding="utf-8")
+    live_handle = None
     pitch_handle = None
+    positions_handle = None
     try:
+        if positions:
+            positions_handle = _open_positions_output(
+                out_path / "pitch-positions.jsonl")
+        live_handle = live_path.open("w", encoding="utf-8")
         if pitch_path is not None and _regular_file_exists(pitch_path):
             pitch_handle = (out_path / "pitch-stream.jsonl").open(
                 "w", encoding="utf-8")
@@ -670,8 +688,8 @@ def run_sampler(pid, session_dir, out_dir, seconds=60.0, interval=1.0,
                 pitch_latest_seq = None
                 pitch_new_count = 0
                 return
-            rows, new_last, latest_seq, status, rejected, missed_added = (
-                drain_pitch(pitch_path, last_seq))
+            (rows, new_last, latest_seq, status, rejected, missed_added,
+             raw_rows) = drain_pitch(pitch_path, last_seq)
             pitch_status = status
             pitch_latest_seq = latest_seq
             pitch_rejected = rejected
@@ -684,6 +702,10 @@ def run_sampler(pid, session_dir, out_dir, seconds=60.0, interval=1.0,
                 for row in rows:
                     pitch_handle.write(_compact_json(row) + "\n")
                 pitch_handle.flush()
+                if positions_handle is not None:
+                    for row in raw_rows:
+                        positions_handle.write(_compact_json(row) + "\n")
+                    positions_handle.flush()
                 pitch_rows += len(rows)
                 last_seq = new_last
                 last_pitch_record = rows[-1]
@@ -800,9 +822,12 @@ def run_sampler(pid, session_dir, out_dir, seconds=60.0, interval=1.0,
             "probe_errors": probe_errors,
         }
     finally:
-        live_handle.close()
+        if live_handle is not None:
+            live_handle.close()
         if pitch_handle is not None:
             pitch_handle.close()
+        if positions_handle is not None:
+            positions_handle.close()
 
 
 def parse_args(argv=None):
@@ -822,7 +847,11 @@ def parse_args(argv=None):
                         help="sampling interval in seconds (0.25..5.0)")
     parser.add_argument("--host-health", action="store_true",
                         help="include <=1Hz Darwin thermal/power/VM health")
+    parser.add_argument("--positions", action="store_true",
+                        help="also write private pitch-positions.jsonl raw history")
     args = parser.parse_args(argv)
+    if args.positions and not args.session_dir:
+        parser.error("--positions requires --session-dir")
     if args.pid <= 0:
         parser.error("--pid must be a positive integer")
     if not math.isfinite(args.seconds) or not 0.5 <= args.seconds <= 900.0:
@@ -854,6 +883,7 @@ def main(argv=None):
         interval=args.interval,
         should_interrupt=lambda: _INTERRUPTED,
         host_health=args.host_health,
+        positions=args.positions,
     )
     print(_compact_json(summary))
     return 0

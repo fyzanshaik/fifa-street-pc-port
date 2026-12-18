@@ -17,7 +17,12 @@ def _int(value, minimum=None):
 
 
 def _num(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _ints(value, minimum):
@@ -45,6 +50,8 @@ def _parse_sample(raw):
         and _ints(raw["completed"], 0) and _ints(raw["active"], -1)
         and _nums(raw["ball"]) and _nums(raw["vector32"])
     ): return MALFORMED
+    if any(raw["completed"][i] > raw["attempted"][i] for i in (0, 1)):
+        return None, "completed_exceeds_attempted"
     team_candidate, slot_candidate = raw["candidate_team"], raw["candidate_slot"]
     if not (_int(team_candidate) and _int(slot_candidate)): return MALFORMED
     if team_candidate == -1 and slot_candidate == -1: candidate = None
@@ -97,6 +104,17 @@ def _done(out, reason, ok=False):
 
 
 def evaluate(samples, *, team, sent_ns, press_packet, release_packet):
+    """Evaluate trajectory and mandatory press/release driver packet evidence."""
+    return _evaluate(samples, team=team, sent_ns=sent_ns,
+                     packets=(press_packet, release_packet))
+
+
+def evaluate_trajectory(samples, *, team, sent_ns):
+    """Evaluate telemetry-only trajectory evidence without claiming packet reads."""
+    return _evaluate(samples, team=team, sent_ns=sent_ns, packets=None)
+
+
+def _evaluate(samples, *, team, sent_ns, packets):
     out = {
         "ok": False, "reason": "invalid", "samples": 0, "actor": None, "receiver": None,
         "pre_delay_ns": None, "elapsed_ns": None, "attempted_delta": None,
@@ -105,8 +123,10 @@ def evaluate(samples, *, team, sent_ns, press_packet, release_packet):
     }
     if not _int(team) or team not in (0, 1): return _done(out, "bad_team")
     if not _int(sent_ns, 0): return _done(out, "bad_sent_ns")
-    if (not all(_int(v, 0) for v in (press_packet, release_packet))
-            or release_packet <= press_packet): return _done(out, "bad_packets")
+    if packets is not None:
+        press_packet, release_packet = packets
+        if (not all(_int(v, 0) for v in (press_packet, release_packet))
+                or release_packet <= press_packet): return _done(out, "bad_packets")
     if not isinstance(samples, (list, tuple)): return _done(out, "bad_samples")
     if not samples: return _done(out, "no_samples")
     prev = anchor = actor = None

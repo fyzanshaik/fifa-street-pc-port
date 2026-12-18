@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from restreet_env import pass_evidence as P
 
 SENT = 5_000_000_000
-PACKETS = {"team": 0, "sent_ns": SENT, "press_packet": 10, "release_packet": 11}
+TRAJECTORY = {"team": 0, "sent_ns": SENT}
+PACKETS = dict(TRAJECTORY, press_packet=10, release_packet=11)
 MISSING = object()
 
 
@@ -76,6 +77,12 @@ class PassEvidenceTests(unittest.TestCase):
         self.assertEqual(result["reason"], reason)
         return result
 
+    def assert_trajectory_fail(self, samples, reason, **options):
+        result = P.evaluate_trajectory(samples, **dict(TRAJECTORY, **options))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], reason)
+        return result
+
     def test_normal_pass_evidence_summary(self):
         result = P.evaluate(happy(), **PACKETS)
         self.assertTrue(result["ok"])
@@ -90,6 +97,36 @@ class PassEvidenceTests(unittest.TestCase):
         self.assertEqual(result["ball_move"], 320.0)
         self.assertEqual(result["candidate_delay_ns"], 400_000_000)
         self.assertEqual(result["completion_delay_ns"], 200_000_000)
+
+    def test_packetless_trajectory_matches_evidence_shape(self):
+        strict = P.evaluate(happy(), **PACKETS)
+        trajectory = P.evaluate_trajectory(happy(), **TRAJECTORY)
+        self.assertTrue(trajectory["ok"])
+        self.assertEqual(trajectory["reason"], "ok")
+        self.assertEqual(trajectory, strict)
+        self.assertEqual(set(trajectory), set(strict))
+        for key in ("press_packet", "release_packet", "driver_read"):
+            self.assertNotIn(key, trajectory)
+
+    def test_packetless_argument_validation(self):
+        samples = happy()
+        for value in (True, 2, -1, 0.0):
+            self.assert_trajectory_fail(samples, "bad_team", team=value)
+        for value in (True, 1.0, -1):
+            self.assert_trajectory_fail(samples, "bad_sent_ns", sent_ns=value)
+        self.assert_trajectory_fail([], "no_samples")
+        self.assert_trajectory_fail(42, "bad_samples")
+
+    def test_strict_evaluate_requires_press_and_release_packets(self):
+        samples = happy()
+        with self.assertRaises(TypeError):
+            P.evaluate(samples, team=0, sent_ns=SENT)
+        with self.assertRaises(TypeError):
+            P.evaluate(samples, team=0, sent_ns=SENT, press_packet=10)
+        with self.assertRaises(TypeError):
+            P.evaluate(samples, team=0, sent_ns=SENT, release_packet=11)
+        self.assert_fail(samples, "bad_packets", press_packet=None)
+        self.assert_fail(samples, "bad_packets", release_packet=None)
 
     def test_phase_change_unset_candidate_and_late_completion(self):
         samples = happy(kickoff=True)
@@ -160,8 +197,12 @@ class PassEvidenceTests(unittest.TestCase):
             ("seq float", {"seq": 1.0}, "malformed_sample"),
             ("time bool", {"monotonic_ns": False}, "malformed_sample"),
             ("time negative", {"monotonic_ns": -1}, "malformed_sample"),
+            ("time float", {"monotonic_ns": 1.0}, "malformed_sample"),
             ("rejected negative", {"rejected": -1}, "malformed_sample"),
+            ("rejected bool", {"rejected": True}, "malformed_sample"),
+            ("rejected float", {"rejected": 0.0}, "malformed_sample"),
             ("tick bool", {"tick": True}, "malformed_sample"),
+            ("tick float", {"tick": 1.0}, "malformed_sample"),
             ("play_ticks float", {"play_ticks": 1.5}, "malformed_sample"),
             ("phase float", {"phase": 2.0}, "malformed_sample"),
             ("phase none", {"phase": None}, "malformed_sample"),
@@ -312,6 +353,45 @@ class PassEvidenceTests(unittest.TestCase):
         for item in posts:
             item["completed"] = [3, 1]
         self.assert_fail([old_pre, pre] + posts, "no_attempt")
+
+    def test_impossible_completed_counters_rejected_in_both_apis(self):
+        def middle_team_one(samples):
+            samples[2]["completed"] = [2, 3]
+
+        def late_team_zero(samples):
+            samples[3]["completed"] = [5, 1]
+
+        cases = [
+            ("anchor team zero", lambda s: s[0].update(completed=[4, 2])),
+            ("middle team one", middle_team_one),
+            ("late team zero", late_team_zero),
+        ]
+        for label, mutate in cases:
+            with self.subTest(label):
+                samples = happy()
+                mutate(samples)
+                self.assert_fail(samples, "completed_exceeds_attempted")
+                self.assert_trajectory_fail(samples, "completed_exceeds_attempted")
+
+    def test_huge_integer_numeric_fields_are_malformed(self):
+        huge = 10 ** 400
+
+        def player_coordinate(samples):
+            samples[1]["players"][0][2] = huge
+
+        cases = [
+            ("tick fraction", lambda s: s[1].update(tick_fraction=huge)),
+            ("negative tick fraction", lambda s: s[0].update(tick_fraction=-huge)),
+            ("ball coordinate", lambda s: s[0].update(ball=[-huge, 100.0, 0.0])),
+            ("vector coordinate", lambda s: s[1].update(vector32=[0.0, huge, 0.0])),
+            ("player coordinate", player_coordinate),
+        ]
+        for label, mutate in cases:
+            with self.subTest(label):
+                samples = happy()
+                mutate(samples)
+                self.assert_fail(samples, "malformed_sample")
+                self.assert_trajectory_fail(samples, "malformed_sample")
 
     def test_candidate_and_active_switch_confounds(self):
         samples = happy()

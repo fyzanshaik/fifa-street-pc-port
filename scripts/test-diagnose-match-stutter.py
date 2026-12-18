@@ -13,6 +13,7 @@ import json
 import os
 import contextlib
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
@@ -1097,11 +1098,16 @@ class StutterAnalyzerTests(unittest.TestCase):
 # diagnose-match-sample.py fixtures and tests
 # ---------------------------------------------------------------------------
 
-def pitch_raw(tick, half, phase, paused, clock, seconds=0.0):
+def pitch_raw(tick, half, phase, paused, clock, seconds=0.0,
+              score=(0, 0), active=(-1, -1), candidate=(-1, -1),
+              ball=(0.0, 0.0, 0.0), players=()):
     raw = P.SAMPLE_STRUCT.pack(
         tick, half, phase, paused, clock, float(seconds),
-        0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
+        score[0], score[1], 0, 0, 0, 0, active[0], active[1],
+        -1, candidate[0], candidate[1],
+        ball[0], ball[1], ball[2], 0.0, 0.0, 0.0, len(players))
+    for slot, team, x, y, z in players:
+        raw += P.PLAYER_STRUCT.pack(slot, team, float(x), float(y), float(z))
     return raw + b"\x00" * (P.SAMPLE_SIZE - len(raw))
 
 
@@ -1122,12 +1128,12 @@ class PitchPublisher:
         self.path.write_bytes(self.data)
 
     def publish(self, seq, mono_ns, tick=None, half=0, phase=12, paused=0,
-                clock=0):
+                clock=0, **sample):
         if tick is None:
             tick = seq
         offset = P.HEADER_SIZE + (seq % P.SLOT_COUNT) * P.SLOT_SIZE
         struct.pack_into("<QQ", self.data, offset, seq, mono_ns)
-        raw = pitch_raw(tick, half, phase, paused, clock)
+        raw = pitch_raw(tick, half, phase, paused, clock, **sample)
         self.data[offset + 16:offset + 16 + len(raw)] = raw
         self.payloads[seq] = (mono_ns, tick, half, phase, paused, clock)
         self.latest = max(self.latest, seq)
@@ -1363,6 +1369,176 @@ class SamplerToolTests(unittest.TestCase):
         self.assertEqual(pitch_rows[5]["rej"], 3)
         self.assertEqual(pitch_rows[0]["score"], [0, 0])
         self.assertEqual(pitch_rows[0]["npl"], 0)
+        self.assertFalse((out_dir / "pitch-positions.jsonl").exists())
+
+    def test_sampler_positions_enabled_raw_history_gaps_and_tempo(self):
+        session = self.dir / "session-positions"
+        session.mkdir()
+        publisher = PitchPublisher(session / "pitch.bin")
+        publisher.initialize()
+        step_ns = 33_333_333
+
+        def publish(seqs):
+            for seq in seqs:
+                publisher.publish(
+                    seq, MONO_BASE_NS + (seq - 1) * step_ns,
+                    tick=seq * 2, half=seq * 2, phase=12, paused=0, clock=seq,
+                    seconds=0.123456789, score=(0, 0), active=(0, -1),
+                    candidate=(0, 0), ball=(1.123456789, 0.5, 2.345678901),
+                    players=[(0, 0, 1.0 + seq * 0.000123456789, 0.0, 2.0)])
+            publisher.path.write_bytes(publisher.data)
+
+        publish(range(1, 4))
+        clock = {"t": 100.0}
+        fired = {"published": False}
+
+        def sleep_fn(amount):
+            clock["t"] += amount
+            if not fired["published"] and clock["t"] >= 101.0:
+                fired["published"] = True
+                publish(range(4, 1031))
+
+        def ps_proc_fn(pid):
+            return {
+                "found": True, "exited": False, "probe_error": False,
+                "state": "Rs",
+                "proc": {"pid": pid, "cpu_pct": 100.0, "rss_kib": 1024,
+                         "vsz_kib": 2048, "state": "Rs", "time": "0:01.00"},
+            }
+
+        def ps_threads_fn(pid):
+            return {"found": True, "exited": False, "probe_error": False,
+                    "thread_count": 1,
+                    "threads": [{"i": 1, "cpu": 50.0, "stat": "R",
+                                 "pri": "31T", "st": "0:00.00",
+                                 "ut": "0:01.00"}]}
+
+        history_calls = {"count": 0}
+        original_history = SAMPLE.pitch_telemetry.history
+
+        def counting_history(*args, **kwargs):
+            history_calls["count"] += 1
+            return original_history(*args, **kwargs)
+
+        out_dir = self.dir / "out-positions"
+        opened = []
+        original_open = os.open
+
+        def recording_open(path, flags, *args, **kwargs):
+            opened.append(os.fspath(path))
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch.object(SAMPLE.os, "open", side_effect=recording_open), \
+                patch.object(SAMPLE.pitch_telemetry, "history",
+                             side_effect=counting_history):
+            summary = SAMPLE.run_sampler(
+                83102, session, out_dir, seconds=2.0, interval=1.0,
+                ps_proc_fn=ps_proc_fn, ps_threads_fn=ps_threads_fn,
+                monotonic_fn=lambda: clock["t"],
+                mono_ns_fn=lambda: MONO_BASE_NS + int(
+                    round((clock["t"] - 100.0) * 1e9)),
+                sleep_fn=sleep_fn, should_interrupt=lambda: False,
+                wall_fn=lambda: datetime.fromtimestamp(
+                    BASE_EPOCH + clock["t"] - 100.0, timezone.utc),
+                positions=True)
+
+        self.assertEqual(summary["sample_count"], 2)
+        self.assertEqual(history_calls["count"], summary["sample_count"])
+        self.assertEqual(summary["pitch_rows"], 3 + 1024)
+        self.assertEqual(summary["pitch_missed"], 3)
+        self.assertEqual(
+            {Path(path).name for path in opened},
+            {"pitch.bin", "pitch-positions.jsonl", "latest-frame.txt"})
+
+        positions_path = out_dir / "pitch-positions.jsonl"
+        self.assertEqual(stat.S_IMODE(os.stat(positions_path).st_mode), 0o600)
+        raw_rows = [json.loads(line) for line in
+                    positions_path.read_text(encoding="utf-8").splitlines()]
+        compact_rows = [json.loads(line) for line in
+                        (out_dir / "pitch-stream.jsonl").read_text(
+                            encoding="utf-8").splitlines()]
+        expected_seqs = [1, 2, 3] + list(range(7, 1031))
+        self.assertEqual([row["seq"] for row in raw_rows], expected_seqs)
+        self.assertEqual([row["seq"] for row in compact_rows], expected_seqs)
+        self.assertEqual(set(compact_rows[0]), {
+            "seq", "mono_ns", "rej", "tick", "play_ticks", "phase", "paused",
+            "clock", "tick_fraction", "score", "att", "cmp", "act", "hnd", "tt",
+            "ts", "npl",
+        })
+        self.assertNotIn("players", compact_rows[0])
+        raw = raw_rows[0]
+        self.assertTrue(raw["ok"])
+        self.assertEqual(raw["seq"], 1)
+        self.assertEqual(raw["monotonic_ns"], MONO_BASE_NS)
+        self.assertEqual(raw["rejected"], 0)
+        self.assertIn("age_ms", raw)
+        self.assertEqual(raw["score"], [0, 0])
+        self.assertEqual(raw["active"], [0, -1])
+        self.assertEqual(raw["ball"][0], struct.unpack(
+            "<f", struct.pack("<f", 1.123456789))[0])
+        self.assertEqual(raw["tick_fraction"], struct.unpack(
+            "<f", struct.pack("<f", 0.123456789))[0])
+        self.assertEqual(len(raw["players"]), 1)
+        self.assertEqual(raw["players"][0][:2], [0, 0])
+        self.assertEqual(raw["players"][0][2], struct.unpack(
+            "<f", struct.pack("<f", 1.000123456789))[0])
+
+        tempo = subprocess.run(
+            [sys.executable, str(SCRIPTS / "restreet-tempo.py"),
+             "--team", "0", "--samples", str(positions_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, check=False)
+        self.assertEqual(tempo.returncode, 0, tempo.stderr)
+        report = json.loads(tempo.stdout)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["samples"], len(expected_seqs))
+        self.assertEqual(report["valid_samples"], len(expected_seqs))
+        self.assertEqual(report["invalid_samples"], 0)
+        self.assertGreater(report["analyzable_seconds"], 30.0)
+        self.assertGreater(report["proxy_episodes"], 0)
+
+    def test_sampler_positions_rejects_existing_and_symlink(self):
+        def ps_proc_fn(pid):
+            return {
+                "found": True, "exited": False, "probe_error": False,
+                "state": "R",
+                "proc": {"pid": pid, "cpu_pct": 1.0, "rss_kib": 1,
+                         "vsz_kib": 1, "state": "R", "time": "0:00.01"},
+            }
+
+        def ps_threads_fn(pid):
+            return {"found": True, "exited": False, "probe_error": False,
+                    "thread_count": 1,
+                    "threads": [{"i": 1, "cpu": 1.0, "stat": "R",
+                                 "pri": "31T", "st": "0:00.00",
+                                 "ut": "0:00.01"}]}
+
+        def run(out_dir):
+            return SAMPLE.run_sampler(
+                123, None, out_dir, seconds=1.0, interval=1.0,
+                ps_proc_fn=ps_proc_fn, ps_threads_fn=ps_threads_fn,
+                should_interrupt=lambda: False, positions=True)
+
+        existing = self.dir / "positions-existing"
+        existing.mkdir()
+        existing_path = existing / "pitch-positions.jsonl"
+        existing_path.write_text("KEEP\n", encoding="utf-8")
+        previous = existing / "live-samples.jsonl"
+        previous.write_text("KEEP\n", encoding="utf-8")
+        with self.assertRaises(OSError):
+            run(existing)
+        self.assertEqual(existing_path.read_text(encoding="utf-8"), "KEEP\n")
+        self.assertEqual(previous.read_text(encoding="utf-8"), "KEEP\n")
+
+        linked = self.dir / "positions-linked"
+        linked.mkdir()
+        target = self.dir / "positions-target.txt"
+        target.write_text("TARGET\n", encoding="utf-8")
+        os.symlink(target, linked / "pitch-positions.jsonl")
+        with self.assertRaises(OSError):
+            run(linked)
+        self.assertTrue((linked / "pitch-positions.jsonl").is_symlink())
+        self.assertEqual(target.read_text(encoding="utf-8"), "TARGET\n")
 
     def test_sampler_clean_stop_on_exit_zombie_interrupt_and_probe_error(self):
         def found_proc(pid):
@@ -1510,11 +1686,19 @@ class SamplerToolTests(unittest.TestCase):
             "--interval", "0.25"])
         self.assertEqual(parsed.seconds, 0.5)
         self.assertEqual(parsed.interval, 0.25)
+        self.assertFalse(parsed.positions)
         parsed = SAMPLE.parse_args([
             "--pid", "1", "--out-dir", out, "--seconds", "900",
             "--interval", "5.0"])
         self.assertEqual(parsed.seconds, 900.0)
         self.assertEqual(parsed.interval, 5.0)
+        self.assertFalse(parsed.positions)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            SAMPLE.parse_args(["--pid", "1", "--out-dir", out, "--positions"])
+        parsed = SAMPLE.parse_args([
+            "--pid", "1", "--out-dir", out, "--seconds", "0.5",
+            "--session-dir", out, "--positions"])
+        self.assertTrue(parsed.positions)
 
 
 if __name__ == "__main__":

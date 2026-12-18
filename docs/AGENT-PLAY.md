@@ -200,6 +200,20 @@ the packet values acknowledge bridge updates. The driver-read counters
 remain zero because the client does not wait for each press and release.
 Use the slower paired mode for that test.
 
+The built-in continuous policy aims for an open teammate when the selected
+player appears to hold the ball near their own goal. Read the `keeper`
+summary after release. `acknowledged_pulses` counts accepted A requests,
+including retries. Each entry in `passes` requires ball travel, selection
+and proximity of a new teammate candidate, and exactly one added attempt
+and completion. Retries cannot count the same completion twice. This is
+telemetry evidence only. The ring has no keeper role field, and these
+observations cannot establish which pulse caused the pass.
+
+Only publications through the last accepted observation are available
+to this check. A phase change, pause, missing sequence, rejection or gap
+over 150 ms interrupts the evidence window. An empty list means no pass
+was verified. A ball still in flight at release may arrive later.
+
 For your own local policy use the supervisor's `stream_pair` request
 with `first`, `second` and `ttl_ms` (100–1500), then `release_all` in a
 finally block. The shell equivalents are `restreet.py stream-pair` and
@@ -217,7 +231,17 @@ This counts stationary intervals when both ball and selected player move
 at most one foot per second on the ground plane, the player is within
 four feet of the ball and the candidate agrees. It cannot identify intent
 or prove possession. The ring can wrap. The compact performance stream
-omits positions and cannot replace full samples. See the
+omits positions. To keep longer trajectories, add `--positions` to the
+[diagnostic sampler](MATCH-STUTTER.md#reproduce-with-an-isolated-diagnostic-session)
+when starting it. Use a fresh private output directory. It drains the same
+ring once and saves the full records in `pitch-positions.jsonl` with mode
+0600. An existing positions file prevents recording. Keep this file local.
+
+```sh
+python3 scripts/restreet-tempo.py --team 0 --samples "$dir/pitch-positions.jsonl"
+```
+
+See the
 [experiment plan](AGENT-EXPERIMENT.md) for comparisons.
 
 ## Verify a kickoff pass

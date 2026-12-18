@@ -29,6 +29,37 @@ main-menu measurements are about 25 new displayed outputs/s, not proof of 60 FPS
 or a measurement of simulation tick rate. Good gameplay is a human observation,
 not an unattended full-match regression suite.
 
+## December 18 — keeper and audio verification
+
+The continuous policy could request a pass without knowing whether the
+ball reached a teammate. It now checks the pitch ring once after releasing
+both pads. Repeated pulses can share one completion. The strict kickoff
+test still requires press and release packets. The continuous loop reports
+only trajectory evidence, with a keeper inferred from position and ball
+height. See the [playbook](../docs/AGENT-PLAY.md#local-play-loop).
+
+Replayed every other publication from three uninterrupted held-ball
+stretches with a mock bridge. In the 22:56:45 UTC trace, sequences
+2567–2899 and 3571–3902 yielded 84/167 and 83/166 pass requests. In the
+23:06:07 trace, 2517–2680 yielded 41/82. These include lower ball heights
+than the earlier replay. No stretch contained an attempt counter change,
+and none scored a completion. A separate positive trajectory check on the
+22:56:45 trace from sequence 4110 identified a ground pass from slot 5
+to slot 9 at 4132. That check used the first publication as the time
+anchor without attributing the pass to any input. New live keeper delivery
+remains unverified. No game was launched for this offline review.
+
+The sampler can now save positions from its existing ring reads. Replayed
+the 23:06:07 final ring in temporary storage. All 1,024 rows matched the
+reader apart from read-relative age. The tempo tool parsed all rows.
+Fixed an output collision that truncated the existing timing trace before
+refusing to replace a positions file. A repeat run preserved all three files.
+
+Ran `bash scripts/test-restreet.sh "$app"` against the reviewed private
+bundle, including 39 duel tests, 21 pass-evidence tests and 12 guarded pass
+tests. All passed, with preflight true and launch false. The 19 stutter
+and sampler tests and 10 host health tests also passed.
+
 ## December 18 — performance review and two-pad play
 
 The previous full-readback candidate had only 22.31 seconds of active

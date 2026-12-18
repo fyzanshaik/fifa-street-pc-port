@@ -1043,6 +1043,67 @@ class DuelTests(unittest.TestCase):
             self.assertEqual(action["hold_ms"], subject.STREAM_TTL_MS)
         self.assertEqual(records["releases"], [{"cmd": "release_all"}])
 
+    def test_keeper_retries_count_one_trajectory_only_after_release(self):
+        rows = [make_keeper_sample(seq=i) for i in range(1, 24)]
+        for row in rows[4:]:
+            row.update(active=[1, 1], candidate_slot=1, handler=1,
+                       ball=[-10., 0., 0.], attempted=[1, 0], completed=[1, 0])
+        events = []
+
+        def release():
+            events.append("neutral")
+            return {"ok": True, "first": {"ok": True}, "second": {"ok": True}}
+
+        def history(path, first, last):
+            events.append("history")
+            return rows[first - 1:last]
+
+        def timestamp(clock):
+            self.assertEqual(clock, subject.time.CLOCK_MONOTONIC)
+            return BASE_NS + 34_000_000 + round(self.clock.now * 500_000_000)
+
+        with patch.object(subject.P, "history", side_effect=history), \
+                patch.object(subject.time, "clock_gettime_ns", side_effect=timestamp):
+            summary, _, _ = self._run(continuous=True, samples=rows,
+                                       release_response=release)
+        self.assertEqual(events, ["neutral", "history"])
+        self.assertTrue(summary["ok"], summary)
+        report = summary["keeper"]
+        self.assertEqual(report["scope"], "telemetry_only")
+        self.assertEqual(report["acknowledged_pulses"], 2)
+        self.assertEqual(len(report["passes"]), 1)
+        result = report["passes"][0]
+        self.assertEqual((result["actor"], result["receiver"]), (3, 1))
+        self.assertEqual((result["request_seq"], result["end_seq"]), (1, 5))
+        self.assertEqual(summary["driver_reads"]["pad0"]["press"], 0)
+
+    def test_keeper_requires_continuous_play_and_stable_pre_send_pose(self):
+        for change in (dict(phase=2), dict(paused=1), dict(rejected=1),
+                       dict(seq=4), dict(handler=-1), dict(candidate_slot=1),
+                       dict(ball=[-44., 0., 0.]), dict(attempted=[1, 0]),
+                       dict(monotonic_ns=BASE_NS + 250_000_000)):
+            with self.subTest(change=change):
+                rows = [make_keeper_sample(seq=i) for i in (1, 2, 3)]
+                rows[1].update(change)
+                rows[2].update(active=[1, 1], candidate_slot=1, handler=1,
+                               ball=[-10., 0., 0.], attempted=[1, 0], completed=[1, 0])
+                with patch.object(subject.P, "history", return_value=rows):
+                    report = subject._keeper_evidence(
+                        None, [(1, 0, BASE_NS + 67_000_000, 0)], 3, "left")
+                self.assertFalse(report["passes"], report)
+
+    def test_keeper_no_attempt_or_unavailable_history(self):
+        rows = [make_keeper_sample(seq=i, team=1) for i in range(1, 7)]
+        args = (None, [(1, 1, BASE_NS + 34_000_000, 0)], 6, "left")
+        with patch.object(subject.P, "history", return_value=rows):
+            self.assertEqual(subject._keeper_evidence(*args)["reason"], "no_attempt")
+            rows[0]["rejected"] = 1
+            self.assertEqual(subject._keeper_evidence(*args)["reason"], "rejected_changed")
+        with patch.object(subject.P, "history", side_effect=ValueError("torn")):
+            report = subject._keeper_evidence(*args)
+            self.assertEqual(report["reason"], "history_unavailable")
+            self.assertFalse(report["passes"])
+
     def test_real_supervisor_continuous_transport_releases_both_slots(self):
         pad_test = runpy.run_path(str(SCRIPTS / "test-restreet-pad.py"))
         bridge_cls = pad_test["SyntheticBridge"]
