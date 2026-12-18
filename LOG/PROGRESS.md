@@ -60,6 +60,23 @@ bundle, including 39 duel tests, 21 pass-evidence tests and 12 guarded pass
 tests. All passed, with preflight true and launch false. The 19 stutter
 and sampler tests and 10 host health tests also passed.
 
+The [audio report](../docs/MATCH-STUTTER.md#separate-match-audio-from-startup-and-menus)
+aligns the compact pitch stream to runtime reports using the sampler's
+paired UTC and monotonic timestamps. Checked six archived sessions against
+an independent calculation. For UTC starts 16:44:30, 17:30:06, 20:21:20,
+22:48:00, 22:56:45 and 23:06:07 on Dec 17, qualifying audio windows
+numbered 71, 21, 166, 74, 75 and 11. The corresponding inserted silence
+counts were 30, 0, 30, 0, 11 and 0. Lifetime counts were 44, 0, 90, 0,
+11 and 4. The older 16:11:29 trace retained its 24 active blocks and
+reported unavailable per-window timings as unknown.
+
+Review caught a false clean report when only retained closed audio
+probes were present. Exclude intervals starting after closure, reject
+mixed runtime sessions and preserve the timing of the worst measured
+silence interval per stream. All nine audio fixtures passed in a second
+full offline preflight. These counters cannot establish perceived
+sound quality or attribute the stall to any one runtime change.
+
 ## December 18 — performance review and two-pad play
 
 The previous full-readback candidate had only 22.31 seconds of active

@@ -12,7 +12,7 @@ for check in frame-capture virtual-input pitch; do
 done
 python3 scripts/test-macos-capture-verifier.py
 python3 scripts/test-macos-agent-check.py
-for check in pad observation session metrics scoreboard pitch pass-evidence pass duel tempo; do
+for check in pad observation session metrics scoreboard pitch pass-evidence pass duel tempo audio-windows; do
   echo "Checking $check"
   python3 "scripts/test-restreet-$check.py"
 done

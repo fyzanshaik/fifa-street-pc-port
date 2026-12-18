@@ -38,6 +38,16 @@ or GPU load alone. Nominal and fair readings both occurred. Spot checks
 showed a rendered pitch, teams, ball and score panel. They cannot exclude
 transient corruption. Keep full readback as the normal setting.
 
+The short follow-up at 23:06:07 UTC used the reviewed full-readback
+build. It contained 13.669 seconds of active play and 11 qualifying audio
+windows. None recorded inserted silence. Four blocks were inserted in
+the 85.594–86.598 s report outside those windows. The small sample gives
+little information about rare stalls. In the 22:56:45 run all 11 inserted
+blocks fell in one interval at 140.011–141.012 s. Both submissions and
+callbacks had two gaps over 42 ms there. The longest measured callback
+execution took 0.379 ms. Time between callbacks and time spent executing
+a callback measure different parts of the audio path.
+
 Use the [build options](BUILDING-MACOS.md#performance-experiments) for the
 candidate. Add `--sync-timing` with `--perf-diag` to record slow resolve
 ranges. A resolve wait includes preceding GPU work. Host health is opt-in,
@@ -100,6 +110,7 @@ dir="build/macos/logs/agent-play/$id"
 child_pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["child_pid"])' "$dir/session.json")
 python3 scripts/diagnose-match-sample.py --pid "$child_pid" --session-dir "$dir" \
   --out-dir "$dir" --seconds 550 --interval 1 --host-health
+python3 scripts/restreet-audio-windows.py --session-dir "$dir"
 python3 scripts/diagnose-match-stutter.py --session-dir "$dir" \
   --live-samples "$dir/live-samples.jsonl" --pitch-jsonl "$dir/pitch-stream.jsonl" \
   --json-out "$dir/report.json"
@@ -108,6 +119,36 @@ python3 scripts/diagnose-match-stutter.py --session-dir "$dir" \
 Report capture suspension with `--capture-pause-seq FIRST:LAST` only for
 the verified interior of the interval in that particular session.
 Run `python3 scripts/test-diagnose-match-stutter.py` for synthetic regressions.
+
+### Separate match audio from startup and menus
+
+Run the audio report after shutdown. It reads the compact pitch stream,
+sampler clock pairs and runtime counters. It never opens audio or images.
+Keep all three files from one session. The optional `--positions` sampler
+flag is useful for [tempo checks](AGENT-PLAY.md#local-play-loop) and adds
+no extra ring polls. The audio report works without that file.
+
+Use `totals.valid_windows` as the number of qualifying intervals across
+audio streams. Each interval needs consecutive reports at most 1.5 seconds
+apart on the same stream, entirely inside one unpaused phase-12 span.
+Split the span on missing sequences, rejected-count or score changes,
+tick resets and publication gaps over 250 ms. The sampler needs at least
+two clock pairs with at most 50 ms spread in their UTC offsets. Clock
+uncertainty can still affect reports near a boundary.
+
+The runtime retains closed streams. The report includes the final delta
+at close and ignores later idle reports from that stream. For each stream,
+`worst_silence_window` gives the active interval with the most inserted
+blocks and that interval's own gap measurements. Its start and end are
+microseconds from runtime startup. It is null when no qualifying interval
+has inserted silence. Aggregate maxima may come from different intervals.
+
+Compare `active_silence_blocks` with `lifetime_silence_blocks`. Excluded
+blocks include time before observed play and intervals straddling unknown
+or inactive periods. A successful report means measurements were available.
+Check the counts even when the command exits successfully. Zero valid
+windows cannot establish clean playback. Missing timing fields appear as
+`null`. Run `python3 scripts/test-restreet-audio-windows.py` for fixtures.
 
 ### Reading the updated runtime
 

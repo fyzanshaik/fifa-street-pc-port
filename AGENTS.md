@@ -223,6 +223,7 @@ bash scripts/test-macos-spin-option.sh
 bash scripts/test-macos-spin-hooks.sh
 python3 scripts/test-match-host-health.py
 python3 scripts/test-diagnose-match-stutter.py
+python3 scripts/test-restreet-audio-windows.py
 bash scripts/test-macos-vulkan-texture-fetch.sh
 bash scripts/test-macos-native-libc.sh
 bash scripts/test-macos-drawable-recovery.sh
