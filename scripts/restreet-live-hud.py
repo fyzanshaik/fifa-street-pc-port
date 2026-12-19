@@ -1876,8 +1876,8 @@ main { max-width: 1560px; margin: 0 auto; padding: 16px 22px 42px; display: flex
     var fh = 80 * scale;
     var ox = (w - fw) / 2;
     var oy = (h - fh) / 2;
-    var mx = function (x) { return ox + (clamp(num(x), -70, 70) + 63) * scale; };
-    var mz = function (z) { return oy + (clamp(num(z), -45, 45) + 40) * scale; };
+    var mx = function (x) { return ox + (63 - clamp(num(x), -70, 70)) * scale; };
+    var mz = function (z) { return oy + (40 - clamp(num(z), -45, 45)) * scale; };
     var stripeCount = 10;
     for (var i = 0; i < stripeCount; i++) {
       ctx.fillStyle = i % 2 === 0 ? 'rgba(28, 78, 62, 0.55)' : 'rgba(22, 63, 51, 0.55)';

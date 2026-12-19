@@ -2582,5 +2582,151 @@ class TestVerifier(unittest.TestCase):
             self.assertEqual(json.loads(proc.stdout.splitlines()[-1])["verdict"], "PASS")
 
 
+class TestControlAndBreakerFixes(unittest.TestCase):
+    def test_charge_release_edge_prevents_stuck_shoot_and_clears_sprint_rt(self):
+        spec = MT.AgentSpec(kind="predictive")
+        agent = MT.TwoTierAgent(0, spec, side="home")
+        try:
+            agent.warm_up("left")
+            team0 = {
+                0: (-55.0, 0.0, 0.0), 1: (-20.0, 0.0, -8.0),
+                2: (-5.0, 0.0, 10.0), 3: (20.0, 0.0, -6.0),
+                4: (42.0, 0.0, 1.0),
+            }
+            team1 = {
+                5: (58.0, 0.0, 1.5), 6: (10.0, 0.0, 12.0),
+                7: (12.0, 0.0, -12.0), 8: (-5.0, 0.0, 8.0),
+                9: (-10.0, 0.0, -8.0),
+            }
+            buttons_seen = []
+            rts_seen = []
+            for i in range(1, 9):
+                sample = make_sample(
+                    i, ball=(42.5, 0.4, 1.0), active=(4, 5),
+                    candidate_team=0, candidate_slot=4, handler=-1,
+                    team0_positions=team0, team1_positions=team1,
+                )
+                out = agent.step(sample, home_attack="left", now_mono=10.0 + i * 0.05)
+                self.assertEqual(out["primitive"], "shoot")
+                buttons_seen.append(out["action"]["buttons"])
+                rts_seen.append(out["action"]["rt"])
+            # 3 charge ticks of B, then explicit release + cooldown, then fresh charge.
+            self.assertEqual(buttons_seen[:4], ["B", "B", "B", ""])
+            self.assertIn("", buttons_seen[3:6])
+            self.assertTrue(all(rt == 0.0 for rt in rts_seen))
+        finally:
+            agent.close()
+
+    def test_llm_breaker_calibration_stays_nominal_at_850ms_rtt(self):
+        llm_agent = MT.TwoTierAgent(
+            1, MT.AgentSpec(kind="llm", model="deepseek-v4.1-flash-fast"), side="away"
+        )
+        d2_agent = MT.TwoTierAgent(
+            1, MT.AgentSpec(kind="decision2", model="gemini-decision-2"), side="away"
+        )
+        try:
+            for i in range(12):
+                llm_agent._breaker.record(850.0, now_s=float(i) * 1.5, timed_out=False)
+                d2_agent._breaker.record(380.0, now_s=float(i) * 1.0, timed_out=False)
+            self.assertEqual(llm_agent._breaker.state, MT.RTTCircuitBreaker.STATE_NOMINAL)
+            self.assertEqual(d2_agent._breaker.state, MT.RTTCircuitBreaker.STATE_NOMINAL)
+            # True multi-second outage still opens the LLM breaker safely.
+            for i in range(12, 20):
+                llm_agent._breaker.record(5000.0, now_s=float(i) * 1.5, timed_out=True)
+            self.assertEqual(llm_agent._breaker.state, MT.RTTCircuitBreaker.STATE_OPEN)
+        finally:
+            llm_agent.close()
+            d2_agent.close()
+
+    def test_lateral_support_pass_targets_unlocked_and_forward_sorted_first(self):
+        team0 = {
+            0: (-55.0, 0.0, 0.0),
+            1: (12.0, 0.0, -10.0),  # 4 ft behind carrier (lateral/support)
+            2: (22.0, 0.0, 8.0),    # 6 ft ahead of carrier (forward)
+            3: (-25.0, 0.0, -15.0),
+            4: (16.0, 0.0, 0.0),    # carrier
+        }
+        team1 = {
+            5: (55.0, 0.0, 0.0), 6: (45.0, 0.0, 14.0),
+            7: (45.0, 0.0, -14.0), 8: (-30.0, 0.0, 12.0),
+            9: (-30.0, 0.0, -12.0),
+        }
+        sample = make_sample(
+            1, ball=(16.5, 0.4, 0.0), active=(4, 6),
+            candidate_team=0, candidate_slot=4,
+            team0_positions=team0, team1_positions=team1,
+        )
+        state, err = MT.quick_state(sample, 0, "left")
+        self.assertIsNone(err)
+        self.assertIn(2, state["pass_slots"])
+        self.assertIn(1, state["pass_slots"])
+        # Forward option (slot 2) prioritized ahead of lateral/support (slot 1).
+        self.assertEqual(state["pass_slots"][0], 2)
+
+    def test_decision2_shooting_and_pressured_questions_prioritize_finish_and_pass(self):
+        team0 = {
+            0: (-55.0, 0.0, 0.0), 1: (30.0, 0.0, -10.0),
+            2: (36.0, 0.0, 12.0), 3: (20.0, 0.0, 0.0),
+            4: (42.0, 0.0, 0.0),
+        }
+        team1 = {
+            5: (58.0, 0.0, 0.5), 6: (25.0, 0.0, 15.0),
+            7: (25.0, 0.0, -15.0), 8: (0.0, 0.0, 8.0),
+            9: (-10.0, 0.0, -8.0),
+        }
+        sample = make_sample(
+            1, ball=(42.5, 0.4, 0.0), active=(4, 5),
+            candidate_team=0, candidate_slot=4,
+            team0_positions=team0, team1_positions=team1,
+        )
+        ctx = MT.build_context_for_request(sample, 0, "left")
+        self.assertIsNotNone(ctx)
+        qs = MT.build_decision2_questions(ctx)
+        keys = list(qs["primary_intent"]["criteria"].keys())
+        self.assertEqual(keys[0], "shoot")
+        self.assertLessEqual(len(keys), 7)
+        self.assertIn("shooting range", qs["primary_intent"]["instructions"].lower())
+
+    def test_plan_condition_aliases_normalize_and_reject_unknown(self):
+        step_shot = MT._parse_plan_step({
+            "intent": "shoot", "if": "shot_ready", "until": "done", "max_ticks": 4,
+        })
+        self.assertEqual(step_shot.if_cond, "shot_open")
+        step_press = MT._parse_plan_step({
+            "intent": "short_pass", "if": "pressured", "until": "ball_released",
+        })
+        self.assertEqual(step_press.if_cond, "under_pressure")
+        with self.assertRaisesRegex(ValueError, "invalid_condition"):
+            MT._parse_plan_step({"intent": "carry", "if": "banana_mode"})
+
+    def test_skill_move_emits_lt_and_heading_relative_right_stick_arc(self):
+        team0 = {
+            0: (-55.0, 0.0, 0.0), 1: (-20.0, 0.0, -8.0),
+            2: (5.0, 0.0, 10.0), 3: (20.0, 0.0, -6.0),
+            4: (10.0, 0.0, 0.0),
+        }
+        team1 = {
+            5: (55.0, 0.0, 0.0), 6: (18.0, 0.0, 0.0),
+            7: (12.0, 0.0, -12.0), 8: (-5.0, 0.0, 8.0),
+            9: (-10.0, 0.0, -8.0),
+        }
+        sample = make_sample(
+            1, ball=(10.5, 0.4, 0.0), active=(4, 6),
+            candidate_team=0, candidate_slot=4,
+            team0_positions=team0, team1_positions=team1,
+        )
+        state, err = MT.quick_state(sample, 0, "left")
+        self.assertIsNone(err)
+        roll_act = MT.action_to_control("skill_ball_roll", state, "left", step_index=0)
+        self.assertEqual(roll_act["lt"], 1.0)
+        self.assertNotEqual((roll_act["rx"], roll_act["ry"]), (0.0, 0.0))
+        roulette_ticks = [
+            MT.action_to_control("skill_roulette", state, "left", step_index=i)
+            for i in range(len(MT.SKILL_ROULETTE_ARC))
+        ]
+        self.assertTrue(all(t["lt"] == 1.0 for t in roulette_ticks))
+        self.assertGreaterEqual(len({(t["rx"], t["ry"]) for t in roulette_ticks}), 4)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

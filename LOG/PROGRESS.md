@@ -28,6 +28,47 @@ main-menu measurements are about 25 new displayed outputs/s, not proof of 60 FPS
 or a measurement of simulation tick rate. Good gameplay is a human observation,
 not an unattended full-match regression suite.
 
+## Human-vs-AI trace forensics and control/breaker fixes — 19 December 2026
+
+**Problem.** Auditing all nine completed live match traces (including two
+owner-played `human-vs-ai` matches: `20261219-092412-c72b92` Human `1–0`
+`gemini-decision-2` and `20261219-093641-5a8df1` Human `3–4` `deepseek-v4.1-flash-fast`)
+exposed four concrete harness bottlenecks: (1) `action_to_control("shoot")` held
+`buttons="B", rt=0.85` continuously without releasing, so carriers walked into the
+goalkeeper (`10.8–23.9 ft/s` peak ball speed, `1` hard kick `≥55 ft/s` vs human's
+`18`); (2) `RTTCircuitBreaker` used `700 ms` EWMA / `300 ms` healthy thresholds,
+permanently locking ~`800 ms` LLMs into `OPEN_BREAKER` across all five DeepSeek
+runs (`624–1,411` calls shed, `84.9%` local reflex ticks in `5a8df1`, `0` model
+shots); (3) `build_decision2_questions()` listed 14 flat choices with `carry`
+first, yielding `0` passes and `0` skills in `c72b92`; and (4) forward-only pass
+filtering (`PASS_AHEAD_MIN = +1.0 ft`) blocked lateral/support 5-a-side passes
+while strict condition names dropped `11` valid DeepSeek micro-plans.
+
+**Changes.**
+- `scripts/restreet_env/match_task.py`: added `_apply_charge_release_edge()`
+  enforcing multi-tick charge → explicit release (`buttons=""`) + cooldown cycles
+  (with `rt=0.0` and away-from-keeper aim on shots), heading-relative right-stick
+  skill arcs with `lt=1.0`, per-backend `RTTCircuitBreaker` profiles (`llm`
+  `1400/2200/4000 ms`, `decision2` `500/850/2000 ms`), situation-focused
+  Decision-2 questions (5–7 choices), lateral/support passing (`PASS_SUPPORT_MIN
+  = -10.0 ft`, forward targets sorted first), and plan condition synonym
+  normalization.
+- `scripts/restreet-live-hud.py` & `scripts/restreet-task.py`: aligned Adidas Z5
+  HUD canvas (`+X` left, `+Z` up) with the in-game camera and added Pad-1 Away
+  kickoff nudging (`phase == 2`, reducing kickoffs from `20.1 s` AFK timeout to
+  `1.5–2.9 s`).
+- `scripts/bench-microplan-harness.py` & `scripts/test-match-task.py`: added
+  `VirtualTier2Worker.drain_retired()` for request-ID trace compatibility and 6
+  unit tests (`TestControlAndBreakerFixes`).
+
+**Verification.** `bash scripts/test-eval.sh` passed **187 / 187** portable tests
+and all 12 Harbor task specs. Offline 15,679-sample replay
+(`scripts/bench-microplan-harness.py`) confirmed `batched_microplan_llm` at
+`1000 ms` RTT reached `38.73%` `model_controlled_pct` (`52.0 µs` Tier-1 p50),
+`minimal_fallback_microplan` ran at `26.3–30.3 µs` p50, and `single_step_decision2`
+improved to `52.93%` (`82.4%` accept rate, `738` est. input tokens/call vs `780`).
+Live match validation of these fixes and request-level traces runs next.
+
 ## Evaluation cleanup
 
 On 19 December 2026 the fork was renamed to `fifa-street-eval`.

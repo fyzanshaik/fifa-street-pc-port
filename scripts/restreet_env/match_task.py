@@ -60,8 +60,10 @@ STREAM_TTL_MS = 350
 MAX_AGE_MS = 300.0
 NEAR_BALL = 6.0
 SHOT_RANGE = 30.0
-PASS_RANGE = 30.0
+SHOT_LEGAL_RANGE = 34.0
+PASS_RANGE = 32.0
 PASS_AHEAD_MIN = 1.0
+PASS_SUPPORT_MIN = -10.0
 DEFENDER_PRESSURE = 4.0
 MODERATE_PRESSURE = 9.0
 OPEN_RADIUS = 3.0
@@ -89,6 +91,61 @@ VALID_FALLBACK_MODES = ("predictive", "minimal")
 VALID_PLAN_UNTIL = ("done", "ball_released", "received", "ticks")
 VALID_PLAN_CONDITIONS = (
     "shot_open", "lane_open", "under_pressure", "carrying", "defending", "always",
+)
+PLAN_CONDITION_ALIASES = {
+    "shot_ready": "shot_open",
+    "open_shot": "shot_open",
+    "in_shot_range": "shot_open",
+    "shooting_zone": "shot_open",
+    "can_shoot": "shot_open",
+    "pass_open": "lane_open",
+    "teammate_open": "lane_open",
+    "open_lane": "lane_open",
+    "open_target": "lane_open",
+    "pressured": "under_pressure",
+    "defender_close": "under_pressure",
+    "pressure": "under_pressure",
+    "pressured_carry": "under_pressure",
+    "has_ball": "carrying",
+    "on_ball": "carrying",
+    "in_possession": "carrying",
+    "open_attack": "carrying",
+    "off_ball": "defending",
+    "no_ball": "defending",
+    "opponent_ball": "defending",
+    "chasing": "defending",
+    "defending_tackle": "defending",
+    "true": "always",
+}
+# Charge ticks (at 20 Hz = 50 ms/tick) before an explicit button-release tick.
+# FIFA Street fires shots/passes on button release; holding B/A indefinitely
+# causes the player to dribble into the keeper instead of kicking the ball.
+CHARGE_RELEASE_TICKS = {
+    "shoot": 3,
+    "flair_shot": 3,
+    "short_pass": 2,
+    "flair_pass": 2,
+    "give_and_go": 2,
+    "clear": 2,
+    "through_pass": 3,
+    "lob_pass": 3,
+    "standing_tackle": 2,
+    "flick_up": 2,
+    "switch_defender": 2,
+}
+CHARGE_RELEASE_COOLDOWN_TICKS = 2
+SKILL_BALL_ROLL_ARC = (
+    (0.0, 1.0),
+    (0.0, 1.0),
+    (0.0, 1.0),
+    (0.0, 0.0),
+)
+SKILL_ROULETTE_ARC = (
+    (-1.0, 0.0),
+    (-0.7071, 0.7071),
+    (0.0, 1.0),
+    (0.7071, 0.7071),
+    (1.0, 0.0),
 )
 VALID_PLAN_CANCEL = ("turnover", "stoppage", "score_changed")
 MAX_PLAN_STEPS = 4
@@ -1180,7 +1237,8 @@ def quick_state(sample: Any, team: int, home_attack: str) -> Tuple[Optional[Dict
             continue
         dist = math.dist((px, py, pz), pos)
         forward = ax * (pos[0] - px)
-        if dist > max_range or forward <= PASS_AHEAD_MIN:
+        min_fwd = PASS_AHEAD_MIN if keeper_pose else PASS_SUPPORT_MIN
+        if dist > max_range or forward <= min_fwd:
             continue
         clearance = min(
             math.hypot(pos[0] - opp[0], pos[2] - opp[2])
@@ -1191,8 +1249,20 @@ def quick_state(sample: Any, team: int, home_attack: str) -> Tuple[Optional[Dict
         pass_slots.append(slot)
         if keeper_pose or _opponent_lane_clearance(px, pz, pos[0], pos[2], opponents.values()) >= 1.5:
             open_targets.append(slot)
-    pass_slots.sort(key=lambda s: (math.dist((px, py, pz), teammates[s]), s))
-    open_targets.sort(key=lambda s: (math.dist((px, py, pz), teammates[s]), s))
+    pass_slots.sort(
+        key=lambda s: (
+            0 if ax * (teammates[s][0] - px) > PASS_AHEAD_MIN else 1,
+            math.dist((px, py, pz), teammates[s]),
+            s,
+        )
+    )
+    open_targets.sort(
+        key=lambda s: (
+            0 if ax * (teammates[s][0] - px) > PASS_AHEAD_MIN else 1,
+            math.dist((px, py, pz), teammates[s]),
+            s,
+        )
+    )
     if keeper_pose or (carrying and (candidate_team == team or team_ball_dist <= opp_ball_dist)):
         possession_bucket = "offense"
     elif defending_close or candidate_team == 1 - team or (
@@ -1268,7 +1338,7 @@ def legal_intents_fast(state: Optional[Dict[str, Any]]) -> List[str]:
         ]
         if state["pass_slots"]:
             out.extend(["short_pass", "through_pass", "flair_pass"])
-        if state["shot_ready"]:
+        if state["shot_ready"] or state["goal_dist"] <= SHOT_LEGAL_RANGE:
             out.extend(["shoot", "flair_shot"])
     else:
         out = ["chase", "contain", "jockey", "standing_tackle", "switch_defender", "rush_keeper"]
@@ -1293,7 +1363,7 @@ def _classify_quick_state_legal(intent: str, state: Dict[str, Any]) -> bool:
     if intent in ("standing_tackle", "jockey", "contain", "chase"):
         return (not state["carrying"]) or state["ball_dist"] <= TACKLE_RANGE + 1.0
     if intent in ("shoot", "flair_shot"):
-        return bool((state["carrying"] or state["keeper_pose"]) and state["goal_dist"] <= SHOT_RANGE + 2.0)
+        return bool((state["carrying"] or state["keeper_pose"]) and state["goal_dist"] <= SHOT_LEGAL_RANGE)
     if intent in (
         "short_pass", "through_pass", "lob_pass", "flair_pass", "give_and_go",
         "carry", "sprint", "shield", "street_control", "flick_up",
@@ -1318,7 +1388,8 @@ def _resolve_pass_target(state: Dict[str, Any], target_slot: Optional[int],
         dist = math.dist(state["active_pos"], pos)
         if dist > max_range:
             return False
-        if ax * (pos[0] - px) <= PASS_AHEAD_MIN:
+        min_fwd = PASS_AHEAD_MIN if keeper else PASS_SUPPORT_MIN
+        if ax * (pos[0] - px) <= min_fwd:
             return False
         clearance = min(math.hypot(pos[0] - ox, pos[2] - oz) for ox, _oy, oz in state["opponent_values"])
         if clearance < OPEN_RADIUS:
@@ -1408,10 +1479,18 @@ def action_to_control(
             post_z = -3.0
         elif corner == "center":
             post_z = 0.0
+        else:
+            # Aim away from the opponent goalkeeper (closest opponent to target goal).
+            if state["opponent_values"]:
+                gk = min(
+                    state["opponent_values"],
+                    key=lambda o: math.hypot(o[0] - gx, o[2] - gz),
+                )
+                post_z = -3.0 if gk[2] >= 0.0 else 3.0
         lx, ly = _stick_to(px, pz, gx, post_z, flip_z)
         action["lx"], action["ly"] = lx, ly
         action["buttons"] = buttons_map[intent]
-        action["rt"] = SPRINT_RT
+        action["rt"] = 0.0
         return normalize_action(action)
 
     if intent in ("skill_ball_roll", "skill_roulette"):
@@ -1419,13 +1498,20 @@ def action_to_control(
         cx, cz = pc.choose_carry_target(px, pz, ax, opp_pv)
         lx, ly = _stick_to(px, pz, cx, cz, flip_z)
         action["lx"], action["ly"] = lx, ly
+        action["lt"] = 1.0
         action["rt"] = 0.0
-        if intent == "skill_roulette" or skill == "skill_roulette":
-            action["rx"] = 1.0
-            action["ry"] = 1.0
+        # Heading-relative right-stick arc (aligned with attacking axis).
+        arc = SKILL_ROULETTE_ARC if (intent == "skill_roulette" or skill == "skill_roulette") else SKILL_BALL_ROLL_ARC
+        local_f, local_r = arc[int(step_index) % len(arc)]
+        # Camera frame: +X is left (-lx), +Z is up (+ly unless flip_z).
+        world_dx = local_f * ax
+        world_dz = local_r * ax
+        if abs(world_dx) <= 1e-9 and abs(world_dz) <= 1e-9:
+            rx, ry = 0.0, 0.0
         else:
-            action["rx"] = 1.0 if (int(step_index) // 4) % 2 == 0 else -1.0
-            action["ry"] = 0.0
+            rx, ry = _stick_to(0.0, 0.0, world_dx, world_dz, flip_z)
+        action["rx"] = rx
+        action["ry"] = ry
         return normalize_action(action)
 
     if intent in ("jockey", "contain", "standing_tackle"):
@@ -1564,8 +1650,12 @@ def _parse_plan_step(data: Any, *, allow_else: bool = True) -> PlanStep:
         raise ValueError("invalid_max_ticks")
     max_ticks = int(_clamp(int(max_ticks), 1, MAX_PLAN_STEP_TICKS))
     if_cond = data.get("if")
-    if if_cond is not None and if_cond not in VALID_PLAN_CONDITIONS:
-        raise ValueError("invalid_condition")
+    if if_cond is not None:
+        if isinstance(if_cond, str):
+            norm_cond = if_cond.strip().lower().replace("-", "_").replace(" ", "_")
+            if_cond = PLAN_CONDITION_ALIASES.get(norm_cond, norm_cond)
+        if if_cond not in VALID_PLAN_CONDITIONS:
+            raise ValueError("invalid_condition")
     else_step = None
     if data.get("else") is not None:
         if not allow_else:
@@ -2261,12 +2351,75 @@ def _catalog_description(name: str) -> str:
     return name + " football action."
 
 
+def _decision2_focused_intents(context: Dict[str, Any], legal: List[str]) -> Tuple[List[str], str]:
+    """Select a sharp, situation-specific choice set to prevent carry-only bias."""
+    situation = str(context.get("situation") or "")
+    has_pass = bool(context.get("pass_candidates"))
+    shot_ready = bool(context.get("shot_ready"))
+    if situation == "shooting_zone" or shot_ready:
+        preferred = ["shoot", "flair_shot", "short_pass", "skill_ball_roll", "carry"]
+        instructions = (
+            "Inside shooting range (shot_ready=true). Strongly prefer shoot or "
+            "flair_shot to finish when the lane is playable; pass to an open "
+            "teammate or use skill_ball_roll only if a defender blocks the shot."
+        )
+    elif situation == "pressured_carry":
+        preferred = [
+            "short_pass", "give_and_go", "through_pass", "skill_ball_roll",
+            "street_control", "shield", "carry",
+        ]
+        instructions = (
+            "Under close defensive pressure. Prefer quick passing (short_pass, "
+            "give_and_go, through_pass) or beating/shielding the defender "
+            "(skill_ball_roll, street_control, shield) rather than running into them."
+        )
+    elif situation == "open_attack" and has_pass:
+        preferred = [
+            "short_pass", "through_pass", "give_and_go", "carry",
+            "sprint", "skill_ball_roll", "street_control",
+        ]
+        instructions = (
+            "Open attack with teammates available. Prefer sharp short_pass, "
+            "through_pass or give_and_go to advance the ball quickly; use carry, "
+            "sprint or skill_ball_roll when space ahead is clear."
+        )
+    elif situation == "open_attack":
+        preferred = ["carry", "sprint", "skill_ball_roll", "street_control", "shield"]
+        instructions = (
+            "Open attack with no immediate forward pass. Advance into space with "
+            "carry/sprint or create separation with skill_ball_roll/street_control."
+        )
+    elif situation == "keeper_hold":
+        preferred = ["short_pass", "lob_pass", "clear", "hold"]
+        instructions = (
+            "Goalkeeper holds the ball. Distribute cleanly with short_pass or "
+            "lob_pass to an open teammate; clear only under immediate danger."
+        )
+    elif situation == "defending_tackle":
+        preferred = ["standing_tackle", "jockey", "contain", "switch_defender", "chase"]
+        instructions = (
+            "Close to opposing ball carrier. Prefer standing_tackle when within "
+            "reach, or jockey/contain to block the shooting lane."
+        )
+    else:
+        preferred = ["chase", "jockey", "contain", "switch_defender", "standing_tackle"]
+        instructions = (
+            "Choose the best immediate high-level football intent for the "
+            "active player in this state."
+        )
+    focused = [name for name in preferred if name in legal]
+    if len(focused) < 2:
+        focused = list(legal)
+    return focused, instructions
+
+
 def build_decision2_questions(context: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     legal = legal_intents_for_context(context)
-    primary_criteria = {name: _catalog_description(name) for name in legal}
+    focused, primary_instructions = _decision2_focused_intents(context, legal)
+    primary_criteria = {name: _catalog_description(name) for name in focused}
     if len(primary_criteria) < 2:
         primary_criteria["carry"] = _catalog_description("carry")
-    fallback_options = [name for name in legal if name not in ("hold",)]
+    fallback_options = [name for name in focused if name not in ("hold",)]
     if len(fallback_options) < 2:
         fallback_options = list(primary_criteria.keys())
     fallback_criteria = {name: _catalog_description(name) for name in fallback_options[:8]}
@@ -2304,10 +2457,7 @@ def build_decision2_questions(context: Dict[str, Any]) -> Dict[str, Dict[str, An
         },
         "primary_intent": {
             "type": "choice",
-            "instructions": (
-                "Choose the best immediate high-level football intent for the "
-                "active player in this state."
-            ),
+            "instructions": primary_instructions,
             "criteria": primary_criteria,
         },
         "pass_target": {
@@ -2415,6 +2565,9 @@ def build_llm_user_prompt(
         + '"until":"done","max_ticks":8}],'
         + '"cancel_on":["turnover","stoppage","score_changed"]} '
         + "using only LEGAL_INTENTS and PASS_TARGETS from this state. "
+        + "Valid 'if' conditions ONLY: shot_open, lane_open, under_pressure, carrying, defending, always. "
+        + "Tactics: when shot_ready=True (goal_dist<=34), include shoot or flair_shot right away — do NOT dribble into the goalkeeper; "
+        + "when teammates are open, combine short_pass/give_and_go/through_pass instead of solo carrying. "
         + "Single-intent fallback only if a plan is impossible: "
         + '{"intent":<legal_intent>,"if_closed":<legal_intent>,'
         + '"ttl_ms":<' + str(MIN_INTENT_TTL_MS) + ".." + str(MAX_INTENT_TTL_MS) + ">}."
@@ -2847,7 +3000,13 @@ class TwoTierAgent:
         elif self.kind == "llm":
             self._llm_client = OpenAIChatClient(self.spec)
             self._worker = _Tier2Worker(self._execute_tier2)
-        self._breaker = RTTCircuitBreaker()
+        self._breaker = self._build_breaker_for_kind(self.kind)
+        self._charge_key: Optional[Tuple[str, str]] = None
+        self._charge_ticks: int = 0
+        self._charge_cooldown: int = 0
+        self._skill_step: int = 0
+        self._last_skill_name: Optional[str] = None
+        self._last_release_completed: bool = False
         self._history: Deque[Dict[str, Any]] = deque(maxlen=3)
         self._warmup_prompt = ""
         self.warmup_info: Dict[str, Any] = {"built": False, "cached": False, "build_ms": 0.0,
@@ -2907,6 +3066,104 @@ class TwoTierAgent:
         }
 
     # ---- lifecycle -------------------------------------------------------
+    @staticmethod
+    def _build_breaker_for_kind(kind: str) -> RTTCircuitBreaker:
+        """Calibrate RTT breaker thresholds per backend latency class."""
+        if kind == "llm":
+            return RTTCircuitBreaker(
+                initial_ewma_ms=650.0,
+                elevated_ewma_ms=1400.0,
+                elevated_p95_ms=2200.0,
+                degraded_ewma_ms=2200.0,
+                degraded_p95_ms=3500.0,
+                breaker_ewma_ms=4000.0,
+                breaker_cooldown_s=2.0,
+                healthy_probe_target=2,
+                healthy_rtt_ms=1500.0,
+            )
+        if kind == "decision2":
+            return RTTCircuitBreaker(
+                initial_ewma_ms=250.0,
+                elevated_ewma_ms=500.0,
+                elevated_p95_ms=800.0,
+                degraded_ewma_ms=850.0,
+                degraded_p95_ms=1400.0,
+                breaker_ewma_ms=2000.0,
+                breaker_cooldown_s=1.5,
+                healthy_probe_target=2,
+                healthy_rtt_ms=600.0,
+            )
+        return RTTCircuitBreaker()
+
+    def _reset_charge_state(self) -> None:
+        self._charge_key = None
+        self._charge_ticks = 0
+        self._charge_cooldown = 0
+        self._skill_step = 0
+        self._last_skill_name = None
+        self._last_release_completed = False
+
+    def _apply_charge_release_edge(
+        self, action: Dict[str, Any], primitive: str
+    ) -> Dict[str, Any]:
+        """Enforce crisp charge -> release button edges at 20 Hz.
+
+        In FIFA Street, shooting (B) and passing (A/Y/X) charge while held and
+        fire on button release. Holding a button across consecutive ticks without
+        a release edge causes the ball carrier to walk straight into the keeper.
+        """
+        self._last_release_completed = False
+        btns = str(action.get("buttons") or "")
+        # Track heading-relative skill arc step counter cleanly.
+        if primitive in ("skill_ball_roll", "skill_roulette"):
+            if self._last_skill_name != primitive:
+                self._last_skill_name = primitive
+                self._skill_step = 0
+            else:
+                self._skill_step += 1
+        else:
+            self._last_skill_name = None
+            self._skill_step = 0
+
+        target_ticks = CHARGE_RELEASE_TICKS.get(primitive)
+        if target_ticks is None or not btns:
+            self._charge_key = None
+            self._charge_ticks = 0
+            if self._charge_cooldown > 0:
+                self._charge_cooldown -= 1
+            return action
+
+        key = (primitive, btns)
+        if self._charge_key != key:
+            self._charge_key = key
+            self._charge_ticks = 0
+            self._charge_cooldown = 0
+
+        if self._charge_cooldown > 0:
+            self._charge_cooldown -= 1
+            released = dict(action)
+            released["buttons"] = ""
+            if primitive in ("shoot", "flair_shot"):
+                released["rt"] = 0.0
+            return released
+
+        self._charge_ticks += 1
+        if self._charge_ticks <= target_ticks:
+            out = dict(action)
+            if primitive in ("shoot", "flair_shot"):
+                out["rt"] = 0.0
+            return out
+
+        # Charge target reached: emit explicit release tick so the game fires!
+        self._charge_ticks = 0
+        self._charge_cooldown = CHARGE_RELEASE_COOLDOWN_TICKS
+        self._last_release_completed = True
+        released = dict(action)
+        released["buttons"] = ""
+        if primitive in ("shoot", "flair_shot"):
+            released["rt"] = 0.0
+        return released
+
     @property
     def warmup_built(self) -> bool:
         return bool(self.warmup_info.get("built"))
@@ -3816,6 +4073,7 @@ class TwoTierAgent:
                 self._consume_tier2_result(polled, state, now)
 
         if state is None:
+            self._reset_charge_state()
             if self._active_plan is not None:
                 if now > self._active_plan.expires_mono:
                     self._invalidate_active_plan("expired")
@@ -3823,6 +4081,7 @@ class TwoTierAgent:
                     self._invalidate_active_plan("stoppage")
             result = self._neutral_result(None)
         elif self.kind == "control_showcase":
+            self._reset_charge_state()
             action, primitive = self._showcase_action(state)
             result = {
                 "action": action,
@@ -3831,8 +4090,10 @@ class TwoTierAgent:
                 "intent_active": False,
             }
         elif self.kind == "cpu":
+            self._reset_charge_state()
             result = self._neutral_result(state, source="cpu")
         elif self.kind == "human":
+            self._reset_charge_state()
             result = self._neutral_result(state, source="human")
         else:
             # The last step may clear the active plan during execution.
@@ -3844,6 +4105,7 @@ class TwoTierAgent:
                 action, primitive, source, intent_active = self._execute_active_or_reflex(
                     reflex_action, reflex_primitive, state, now
                 )
+            action = self._apply_charge_release_edge(action, primitive)
             if intent_active:
                 self.tier1_model_ticks += 1
             result = {

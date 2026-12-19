@@ -579,6 +579,7 @@ class VirtualTier2Worker:
         self._tokens: Dict[int, Tuple[int, int]] = {}
         self._to_prepare: List[Any] = []
         self._executed_ids: List[int] = []
+        self._retired: List[Tuple[int, str]] = []
         self.submitted = 0
         self.executed = 0
         self.coalesced = 0
@@ -594,6 +595,7 @@ class VirtualTier2Worker:
             return True, "accepted"
         if self._pending is not None:
             self.coalesced += 1
+            self._retired.append((int(self._pending.request_id), "coalesced"))
         else:
             self.pending_created += 1
         self._pending = request
@@ -659,6 +661,9 @@ class VirtualTier2Worker:
             self._in_flight = None
             if self._completed is not None:
                 self.completion_dropped += 1
+                old_id = self._completed.get("request_id")
+                if old_id is not None:
+                    self._retired.append((int(old_id), "completion_dropped"))
             self._completed = result
             self._promote_pending(completed_at)
         if self._completed is not None:
@@ -666,6 +671,11 @@ class VirtualTier2Worker:
             self._completed = None
             return result
         return None
+
+    def drain_retired(self) -> List[Tuple[int, str]]:
+        retired = list(self._retired)
+        self._retired.clear()
+        return retired
 
     def token_totals(self) -> Tuple[int, int]:
         input_total = 0

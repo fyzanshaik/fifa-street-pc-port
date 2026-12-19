@@ -375,15 +375,21 @@ def run_task(args: argparse.Namespace) -> int:
                     elif not halftime_resumed:
                         halftime_wait_since = None
                     # Auto-nudge post-goal / opening kickoffs cleanly when waiting in phase == 2.
-                    if (spec.mode != "human-vs-ai"
-                            and phase == 2 and paused == 0 and players_active
-                            and age_ms <= MAX_AGE_MS):
+                    # In human-vs-ai mode, nudge Pad 1 ONLY when Away AI owns the kickoff (never Pad 0).
+                    can_nudge_p2 = (
+                        phase == 2 and paused == 0 and players_active and age_ms <= MAX_AGE_MS
+                        and (spec.mode != "human-vs-ai" or raw.get("candidate_team") == 1)
+                    )
+                    if can_nudge_p2:
                         if phase2_since is None:
                             phase2_since = now_idle
                         elif (now_idle - phase2_since >= 1.8
                               and now_idle - last_kickoff_nudge_mono >= 3.0):
                             cand = raw.get("candidate_team")
-                            pad = int(cand) if cand in (0, 1) and (spec.mode == "ai-vs-ai" or cand == 0) else 0
+                            if spec.mode == "human-vs-ai":
+                                pad = 1
+                            else:
+                                pad = int(cand) if cand in (0, 1) and (spec.mode == "ai-vs-ai" or cand == 0) else 0
                             nudge_lx = -0.5 if pad == 0 else 0.5
                             try:
                                 r_nudge = client.request(
