@@ -1,18 +1,19 @@
-# Agent guide — ReStreet macOS fork
+# Agent guide — FIFA Street Eval
 
 Read [README.md](README.md), [LOG/PROGRESS.md](LOG/PROGRESS.md) and
-[docs/BUILDING-MACOS.md](docs/BUILDING-MACOS.md) before changing this port.
+[docs/BUILDING-MACOS.md](docs/BUILDING-MACOS.md) before changing this project.
 The progress log is the canonical account of findings, measurements, failed
 experiments and current limits. Older diagnostic documents retain historical
 detail; their early status statements do not describe the latest build.
 
 ## Objective and current priority
 
-Make FIFA Street (2012) usable and reproducible on Apple Silicon macOS, using
-the owner's own game data. The longer-term goal is human/AI and AI/AI game
-benchmarks. Model APIs and deterministic evaluation are future work. Maintain
-playability while investigating Mac performance and building repeatable agent
-checks. Follow the [integration checkpoints](docs/MACOS-CHECKPOINTS.md).
+Evaluate agents in FIFA Street (2012) on Apple Silicon using the owner's game
+data. Keep the native runtime reproducible. Read [the evaluation guide](docs/EVALUATION.md)
+and [task catalog](tasks/README.md). Run `bash scripts/test-eval.sh` for offline
+changes. Separate trial validity, reward, model coverage and heuristic control
+evidence. A timed trial can pass without reaching full time. Follow the
+[integration checkpoints](docs/MACOS-CHECKPOINTS.md) for runtime changes.
 
 This is a recompilation project, not the original EA source code. The host,
 runtime patches, build scripts and generated-code templates can be modified;
@@ -38,6 +39,10 @@ generated guest code comes from original binaries and is not committed.
 
 | Path | Role |
 |---|---|
+| `tasks/*/` | Harbor task metadata, instructions, native environment specs and verifier entry points |
+| `scripts/restreet-bench-suite.py` | Batch validation, session lifecycle and grading |
+| `scripts/restreet_env/` | Match policies, observations, actions and session transport |
+| `scripts/verify-match-task.py` | Offline verification, reward and scorecards |
 | `Installer/recomp-template/` | Host, startup hooks, opt-in controller/capture seams and generator templates |
 | `patches/` | Saved SDK changes; the ignored SDK checkout is not the deliverable |
 | `config/macos/` | Mac runtime/key profiles |

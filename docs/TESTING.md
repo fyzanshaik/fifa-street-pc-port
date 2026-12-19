@@ -1,5 +1,8 @@
 # Test procedure
 
+Run `bash scripts/test-eval.sh` for portable harness checks. For native trials,
+see the [evaluation guide](EVALUATION.md). The installer procedure below covers Windows.
+
 The recorded results are in [STATUS.md](STATUS.md). These steps describe checks for a new build; unchecked steps must not be reported as passed.
 
 ## Installer

@@ -1,14 +1,14 @@
 name: Bug report
-description: Report an installation, launcher or gameplay problem.
+description: Report a task, agent, verifier or runtime problem.
 title: "[Bug]: "
 body:
   - type: markdown
     attributes:
-      value: "Include text logs and genuine screenshots. Do not attach ISOs, XEX files, extracted game data or generated game code."
+      value: "Share sanitized excerpts only. Omit credentials, raw sessions, game material and personal paths."
   - type: input
     id: version
     attributes:
-      label: Installer version or filename
+      label: Commit and task ID
     validations:
       required: true
   - type: dropdown
@@ -16,10 +16,11 @@ body:
     attributes:
       label: Where does the problem occur?
       options:
-        - Installation or recompilation
-        - Launcher
-        - Game startup
-        - Gameplay
+        - Task definition or setup
+        - Agent or controller
+        - Model request or trace
+        - Verification or reward
+        - Game build or runtime
         - Other
     validations:
       required: true
@@ -27,7 +28,7 @@ body:
     id: system
     attributes:
       label: System and game version
-      description: Windows version, CPU, GPU, driver version and FIFA Street region/build.
+      description: OS, hardware, Python version and game build if applicable.
     validations:
       required: true
   - type: textarea
@@ -40,5 +41,5 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs and screenshots
-      description: Include the relevant installation/build/game log excerpt. Remove private information before posting.
+      label: Sanitized evidence
+      description: Include failure IDs, side, fallback mode and relevant summary counts.

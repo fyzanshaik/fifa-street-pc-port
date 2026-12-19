@@ -1,0 +1,15 @@
+schema_version = "1.4"
+
+[task]
+name = "fifa-street-eval/ai-vs-ai-decision2-vs-deepseek"
+
+[metadata]
+category = "game-ai"
+runtime = "native-macos-arm64"
+mode = "ai-vs-ai"
+
+[agent]
+timeout_sec = 180.0
+
+[verifier]
+timeout_sec = 30.0

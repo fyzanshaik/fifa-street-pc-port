@@ -933,7 +933,14 @@ def _aggregate_tier2(task_run: Dict[str, Any]) -> Dict[str, Any]:
         shed = int(breaker.get("shed", 0) or 0)
         rtt_p50 = t2.get("rtt_p50_ms")
         rtt_p95 = t2.get("rtt_p95_ms")
+        t1 = summary.get("tier1") or {}
         per_agent[side] = {
+            "model": t2.get("model"),
+            "model_controlled_pct": t1.get("model_controlled_pct"),
+            "model_controlled_ticks": t1.get("model_controlled_ticks"),
+            "fallback_ticks": t1.get("fallback_ticks"),
+            "drop_reasons": t2.get("drop_reasons", {}),
+            "pending_coalesced": t2.get("pending_coalesced"),
             "kind": summary.get("kind"),
             "enabled": bool(t2.get("enabled", summary.get("kind") in ("decision2", "llm"))),
             "calls": calls,
@@ -973,7 +980,7 @@ def _aggregate_tier2(task_run: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _active_sample_mode(row: Dict[str, Any], mode: str) -> bool:
-    if row.get("phase") != 12:
+    if row.get("phase") != 12 or (row.get("age_ms") or 0) > 300:
         return False
     if row.get("paused") not in (None, 0):
         return False
@@ -1021,6 +1028,59 @@ def _check(check_id: str, ok: bool, required: bool, detail: str,
     return entry
 
 
+def _check_model_trace(path: Path, effects: List[Dict[str, Any]], agents: Dict[str, Any]) -> bool:
+    """Each submission has one outcome. Only accepted IDs may drive model actions."""
+    pending = set()
+    resolved = set()
+    accepted = set()
+    try:
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    return False
+                event = row.get("event")
+                if event not in ("model_request", "model_result"):
+                    continue
+                key = (row.get("side"), row.get("request_id"))
+                if key[0] not in agents or type(key[1]) is not int:
+                    return False
+                if event == "model_request":
+                    if key in pending or key in resolved:
+                        return False
+                    pending.add(key)
+                else:
+                    if key not in pending:
+                        return False
+                    pending.remove(key)
+                    resolved.add(key)
+                    if row.get("status") == "accepted":
+                        accepted.add(key)
+                    elif row.get("status") not in ("rejected", "coalesced", "completion_dropped", "unconsumed"):
+                        return False
+    except (OSError, ValueError):
+        return False
+    for side, agent in agents.items():
+        stats = agent.get("tier2") or {}
+        if (sum(k[0] == side for k in resolved) != stats.get("submitted", 0)
+                or sum(k[0] == side for k in accepted) != stats.get("accepted", 0)):
+            return False
+    return not pending and all(
+        (row.get("side"), row.get("request_id")) in accepted
+        for row in effects if row.get("intent_active") is True
+    )
+
+
+def _trial_config(data: Dict[str, Any]) -> Dict[str, Any]:
+    # Normalize omitted defaults from earlier runs. Credentials and billing
+    # metadata are not part of the match conditions.
+    config = MT.MatchTaskSpec.from_dict(data).to_dict()
+    for side in ("home_agent", "away_agent"):
+        for key in ("api_key_file", "input_usd_per_million", "output_usd_per_million"):
+            config[side].pop(key, None)
+    return config
+
+
 def verify_session(
     session_dir: Any,
     spec: Optional[Any] = None,
@@ -1049,6 +1109,7 @@ def verify_session(
         result_json is not None and session_json is not None
         and task_run_error is None and effects_rows is not None
         and bool(pitch_rows) and game_log.get("present") is True
+        and not pitch_errors and not effects_bad
     )
     checks.append(_check(
         "artifacts_complete", artifacts_ok, True,
@@ -1089,6 +1150,25 @@ def verify_session(
     max_decision_gap_ms = float(verification.get("max_decision_gap_ms", 1000.0))
     min_verified_primitives = int(verification.get("min_verified_primitives", 1))
 
+    session_id = (session_json or {}).get("session_id")
+    embedded = task_run.get("task_spec") or {}
+    identity_ok = (
+        bool(session_id) and session_id == task_run.get("session_id")
+        and session_id == (result_json or {}).get("session_id")
+        and task_run.get("task_id") == task_id and task_run.get("mode") == mode
+        and task_run.get("match_type") == match_type
+    )
+    if spec is not None:
+        identity_ok = identity_ok and _trial_config(embedded) == _trial_config(spec_dict)
+    checks.append(_check("trial_identity", identity_ok, True,
+                         "session, runner, result and requested match configuration agree"))
+    checks.append(_check("runner_ok", task_run.get("ok") is True, True,
+                         "task runner reported success"))
+    if spec_dict.get("full_match"):
+        checks.append(_check("full_time", task_run.get("saw_second_half_active") is True
+                             and task_run.get("exit_reason") == "full_time", True,
+                             "second-half play and full-time exit recorded"))
+
     session_state = session_json.get("state") if session_json else None
     session_exited = session_state == "exited"
     checks.append(_check(
@@ -1106,7 +1186,7 @@ def verify_session(
         result_json is not None
         and exit_code == 0
         and forced_stop is False
-        and result_ok is not False
+        and result_ok is True
     )
     checks.append(_check(
         "clean_exit", clean_exit, require_clean_exit,
@@ -1126,6 +1206,8 @@ def verify_session(
     home_active_seen = False
     away_active_seen = False
     active_samples: List[Dict[str, Any]] = []
+    active_ns = 0
+    previous_ns = None
     for row in pitch_rows:
         active = row.get("active")
         if row.get("phase") == 12 and isinstance(active, (list, tuple)) and len(active) == 2:
@@ -1135,6 +1217,15 @@ def verify_session(
                 away_active_seen = True
         if _active_sample_mode(row, mode):
             active_samples.append(row)
+            current_ns = row.get("mono_ns")
+            # Only adjacent, fresh samples establish continuous active time.
+            if previous_ns is not None and current_ns is not None:
+                delta = current_ns - previous_ns
+                if 0 < delta <= 300_000_000:
+                    active_ns += delta
+            previous_ns = current_ns
+        else:
+            previous_ns = None
     if mode == "ai-vs-ai":
         pad_isolation_ok = dual is True
         pads_active = pad_isolation_ok and home_active_seen and away_active_seen
@@ -1177,14 +1268,7 @@ def verify_session(
     ))
 
     # Active duration from telemetry samples.
-    active_times = [
-        _row_time_ns(row) for row in active_samples
-        if _row_time_ns(row) is not None
-    ]
-    if len(active_times) >= 2:
-        active_seconds = _round((max(active_times) - min(active_times)) / 1e9, 3)
-    else:
-        active_seconds = 0.0
+    active_seconds = _round(active_ns / 1e9, 3)
     min_active_ok = active_seconds >= min_active_seconds
     checks.append(_check(
         "active_seconds", min_active_ok, True,
@@ -1362,14 +1446,13 @@ def verify_session(
 
     # ---- Gameplay & match scorecard ------------------------------------
     final_score = _score(active_samples[-1]) if active_samples else None
-    if final_score is None:
-        raw_final = task_run.get("score_final")
-        if isinstance(raw_final, (list, tuple)) and len(raw_final) == 2:
-            final_score = [int(raw_final[0]), int(raw_final[1])]
-    if final_score is None:
-        final_score = [0, 0]
-    goal_diff = final_score[0] - final_score[1]
-    winner = "home" if goal_diff > 0 else ("away" if goal_diff < 0 else "draw")
+    score_ok = final_score is not None and all(v >= 0 for v in final_score)
+    checks.append(_check("observed_score", score_ok, True,
+                         "score observed in the last active pitch sample"))
+    goal_diff = final_score[0] - final_score[1] if score_ok else None
+    winner = None
+    if score_ok:
+        winner = "home" if goal_diff > 0 else ("away" if goal_diff < 0 else "draw")
 
     possession_counts = {"home": 0, "away": 0}
     possession_transitions = {"home": 0, "away": 0}
@@ -1424,8 +1507,27 @@ def verify_session(
     }
     halves_played = 2 if int(task_run.get("halftime_swaps", 0) or 0) >= 1 else 1
     tier2 = _aggregate_tier2(task_run)
+    if "model_trace_version" in task_run:
+        trace_ok = task_run["model_trace_version"] == 1 and _check_model_trace(
+            session_dir / "task-events.jsonl", effects_rows or [], task_run.get("agents", {}))
+        checks.append(_check("model_trace", trace_ok, True,
+                             "model submissions, outcomes and action IDs agree"))
+    else:
+        notes.append("Legacy session without request IDs. Model attribution uses aggregate evidence.")
+    for side in ("home", "away"):
+        kind = (spec_dict.get(side + "_agent") or {}).get("kind")
+        if kind not in ("decision2", "llm"):
+            continue
+        stats = tier2["per_agent"].get(side, {})
+        applied = any(row.get("side") == side and row.get("intent_active") is True
+                      for row in effects_rows or [])
+        checks.append(_check(
+            side + "_model_participation",
+            stats.get("kind") == kind and stats.get("accepted", 0) > 0 and applied,
+            True, "model had an accepted decision and a recorded model-controlled action",
+        ))
     gameplay_scorecard = {
-        "final_score": {"home": final_score[0], "away": final_score[1]},
+        "final_score": {"home": final_score[0], "away": final_score[1]} if score_ok else None,
         "goal_diff_home": goal_diff,
         "winner": winner,
         "active_seconds": active_seconds,
@@ -1485,6 +1587,14 @@ def verify_session(
         if check["required"] and not check["ok"]
     ]
     verdict = "PASS" if not failures else "FAIL"
+    control_test = (spec_dict.get("home_agent") or {}).get("kind") == "control_showcase"
+    evaluated_side = "away" if mode == "human-vs-ai" else "home"
+    reward = 0.0
+    if not failures:
+        if control_test or winner == evaluated_side:
+            reward = 1.0
+        elif winner == "draw":
+            reward = 0.5
     notes.append(
         "Control confirmations use per-primitive telemetry windows; unconfirmed means no "
         "matching state response was observed inside the window, not necessarily a broken control."
@@ -1492,6 +1602,8 @@ def verify_session(
     return {
         "schema_version": SCHEMA_VERSION,
         "verdict": verdict,
+        "reward": reward,
+        "objective": "control_coverage" if control_test else evaluated_side + "_result",
         "task_id": task_id,
         "session_id": (
             session_json.get("session_id") if session_json
@@ -1534,11 +1646,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--session-dir", required=True)
     parser.add_argument("--spec", default=None)
     parser.add_argument("--output", default=None)
+    parser.add_argument("--reward-dir", type=Path, help="Write Harbor reward and report here")
     args = parser.parse_args(argv)
-    spec = None
-    if args.spec:
-        spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    if args.reward_dir:
+        args.reward_dir.mkdir(parents=True, exist_ok=True)
+        reward_path = args.reward_dir / "reward.txt"
+        reward_path.write_text("0\n", encoding="utf-8")
+        if not args.output:
+            args.output = args.reward_dir / "verification.json"
     try:
+        spec = MT.load_task_spec(args.spec) if args.spec else None
         report = verify_and_write(args.session_dir, spec=spec, output=args.output)
     except Exception as exc:
         payload = {
@@ -1559,6 +1676,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             pass
         print(json.dumps(payload, sort_keys=True), flush=True)
         return 1
+    if args.reward_dir:
+        reward_path.write_text(str(report["reward"]) + "\n", encoding="utf-8")
     print(json.dumps(report, sort_keys=True), flush=True)
     return 0 if report.get("verdict") == "PASS" else 1
 

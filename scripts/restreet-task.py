@@ -2,8 +2,8 @@
 """Harbor-style match task CLI for ReStreet.
 
 Subcommands:
-  run    --session ID --spec task.json  (or inline flags)
-         Optionally provisions the offline match via Worker W2's
+  run    --session ID --spec TASK  (directory, JSON file or inline flags)
+         Optionally provisions the offline match via
          ``restreet_env.match_provisioner``, warms up both agents at kickoff,
          streams paired controls via persistent keepalive Unix IPC across
          halves and halftime side-swaps, logs task-events.jsonl and
@@ -74,123 +74,25 @@ def _percentiles(values: Sequence[float]) -> Tuple[float, float, float]:
 # Spec resolution
 # ---------------------------------------------------------------------------
 
-def _agent_from_args(args: argparse.Namespace, side: str, kind: str) -> MT.AgentSpec:
-    prefix = side + "_"
-    return MT.AgentSpec(
-        kind=kind,
-        model=getattr(args, prefix + "model", None),
-        api_key_file=getattr(args, prefix + "api_key_file", None),
-        api_base=getattr(args, prefix + "api_base", None),
-        temperature=(
-            getattr(args, prefix + "temperature")
-            if getattr(args, prefix + "temperature") is not None else 0.0
-        ),
-        ttl_ms=(
-            getattr(args, prefix + "ttl_ms")
-            if getattr(args, prefix + "ttl_ms") is not None else 450
-        ),
-        trigger_mode=(
-            getattr(args, prefix + "trigger_mode")
-            if getattr(args, prefix + "trigger_mode") is not None else "periodic"
-        ),
-        artificial_latency_ms=(
-            getattr(args, prefix + "artificial_latency_ms")
-            if getattr(args, prefix + "artificial_latency_ms") is not None else 0.0
-        ),
-        fallback_mode=(
-            getattr(args, prefix + "fallback_mode")
-            if getattr(args, prefix + "fallback_mode") is not None else "predictive"
-        ),
-    )
-
-
 def build_spec_from_args(args: argparse.Namespace) -> MT.MatchTaskSpec:
-    if args.spec:
-        spec = MT.load_task_spec(args.spec)
-        home_kind = args.home if args.home is not None else spec.home_agent.kind
-        away_kind = args.away if args.away is not None else spec.away_agent.kind
-        home = _agent_from_args(args, "home", home_kind)
-        away = _agent_from_args(args, "away", away_kind)
-        # Preserve unspecified model/key/base fields from the spec file.
-        if args.home_model is None:
-            home.model = spec.home_agent.model
-        if args.home_api_key_file is None:
-            home.api_key_file = spec.home_agent.api_key_file
-        if args.home_api_base is None:
-            home.api_base = spec.home_agent.api_base
-        if args.home_temperature is None:
-            home.temperature = spec.home_agent.temperature
-        if args.home_ttl_ms is None:
-            home.ttl_ms = spec.home_agent.ttl_ms
-        if args.home_trigger_mode is None:
-            home.trigger_mode = spec.home_agent.trigger_mode
-        if args.home_artificial_latency_ms is None:
-            home.artificial_latency_ms = spec.home_agent.artificial_latency_ms
-        if args.home_fallback_mode is None:
-            home.fallback_mode = spec.home_agent.fallback_mode
-        home.min_call_interval_s = spec.home_agent.min_call_interval_s
-        if args.away_model is None:
-            away.model = spec.away_agent.model
-        if args.away_api_key_file is None:
-            away.api_key_file = spec.away_agent.api_key_file
-        if args.away_api_base is None:
-            away.api_base = spec.away_agent.api_base
-        if args.away_temperature is None:
-            away.temperature = spec.away_agent.temperature
-        if args.away_ttl_ms is None:
-            away.ttl_ms = spec.away_agent.ttl_ms
-        if args.away_trigger_mode is None:
-            away.trigger_mode = spec.away_agent.trigger_mode
-        if args.away_artificial_latency_ms is None:
-            away.artificial_latency_ms = spec.away_agent.artificial_latency_ms
-        if args.away_fallback_mode is None:
-            away.fallback_mode = spec.away_agent.fallback_mode
-        away.min_call_interval_s = spec.away_agent.min_call_interval_s
+    spec = (MT.load_task_spec(args.spec) if args.spec else
+            MT.MatchTaskSpec.from_dict({"mode": args.mode or "ai-vs-ai"}))
+    # Override only explicit flags. Preserve provider pricing and policy settings.
+    for field in ("task_id", "mode", "match_type", "hz", "full_match",
+                  "max_match_seconds", "identical_teams"):
+        value = getattr(args, "seconds" if field == "max_match_seconds" else field)
+        if value is not None:
+            setattr(spec, field, value)
+    for side, agent in (("home", spec.home_agent), ("away", spec.away_agent)):
+        if getattr(args, side) is not None:
+            agent.kind = getattr(args, side)
+        for field in ("model", "api_key_file", "api_base", "temperature", "ttl_ms",
+                      "trigger_mode", "artificial_latency_ms", "fallback_mode"):
+            value = getattr(args, side + "_" + field)
+            if value is not None:
+                setattr(agent, field, value)
         if args.artificial_latency_ms is not None:
-            home.artificial_latency_ms = float(args.artificial_latency_ms)
-            away.artificial_latency_ms = float(args.artificial_latency_ms)
-        spec = MT.MatchTaskSpec(
-            task_id=args.task_id if args.task_id is not None else spec.task_id,
-            mode=args.mode if args.mode is not None else spec.mode,
-            match_type=args.match_type if args.match_type is not None else spec.match_type,
-            identical_teams=(
-                args.identical_teams
-                if args.identical_teams is not None else spec.identical_teams
-            ),
-            max_match_seconds=(
-                args.seconds if args.seconds is not None else spec.max_match_seconds
-            ),
-            hz=args.hz if args.hz is not None else spec.hz,
-            home_agent=home,
-            away_agent=away,
-            verification=spec.verification,
-            full_match=(
-                args.full_match if args.full_match is not None else spec.full_match
-            ),
-        )
-        return spec.validate()
-    mode = args.mode or "ai-vs-ai"
-    home_kind = args.home or ("human" if mode == "human-vs-ai" else "predictive")
-    away_kind = args.away or ("cpu" if mode == "ai-vs-cpu" else "predictive")
-    home = _agent_from_args(args, "home", home_kind)
-    away = _agent_from_args(args, "away", away_kind)
-    if args.artificial_latency_ms is not None:
-        home.artificial_latency_ms = float(args.artificial_latency_ms)
-        away.artificial_latency_ms = float(args.artificial_latency_ms)
-    spec = MT.MatchTaskSpec(
-        task_id=args.task_id or "restreet-match",
-        mode=mode,
-        match_type=args.match_type or "five-a-side",
-        identical_teams=(
-            args.identical_teams if args.identical_teams is not None else True
-        ),
-        max_match_seconds=args.seconds if args.seconds is not None else 240.0,
-        hz=args.hz if args.hz is not None else 20.0,
-        home_agent=home,
-        away_agent=away,
-        verification=MT.VerificationSpec(),
-        full_match=bool(args.full_match),
-    )
+            agent.artificial_latency_ms = args.artificial_latency_ms
     return spec.validate()
 
 
@@ -232,7 +134,7 @@ def run_task(args: argparse.Namespace) -> int:
     if spec.mode == "human-vs-ai" and meta.get("human_ai") is not True:
         raise S.SessionError("human-vs-ai match task requires a human_ai session")
 
-    # Allow Worker W2's provisioner to run menus/setup before we take the control loop.
+    # Allow the provisioner to run menus/setup before we take the control loop.
     provisioning_result: Optional[Dict[str, Any]] = None
     if args.provision:
         provisioning_result = MT.provision_match_task(session_id, spec, meta=meta)
@@ -283,6 +185,7 @@ def run_task(args: argparse.Namespace) -> int:
         payload.setdefault("wall_unix", round(time.time(), 3))
         _write_jsonl(events_handle, payload)
 
+    home_agent.trace = away_agent.trace = log_event
     state = "PAUSED_OR_STOPPAGE"
     exit_reason = "time_budget"
     fatal_error: Optional[str] = None
@@ -716,7 +619,7 @@ def run_task(args: argparse.Namespace) -> int:
                     source = result.get("intent_source", "unknown")
                     state_info = result.get("state") or {}
                     key = (
-                        primitive, source, bool(result.get("intent_active")),
+                        primitive, source, result.get("request_id"), bool(result.get("intent_active")),
                         action.get("buttons", ""), action.get("lt", 0.0),
                         action.get("rt", 0.0), action.get("rx", 0.0), action.get("ry", 0.0),
                     )
@@ -728,6 +631,7 @@ def run_task(args: argparse.Namespace) -> int:
                         "team": team,
                         "side": side,
                         "action": primitive,
+                        "request_id": result.get("request_id"),
                         "intent_source": source,
                         "intent_active": bool(result.get("intent_active")),
                         "buttons": action.get("buttons", ""),
@@ -789,14 +693,18 @@ def run_task(args: argparse.Namespace) -> int:
     ipc_p50, ipc_p95, ipc_max = _percentiles(ipc_latencies_ms)
     gap_p50, gap_p95, gap_max = _percentiles(decision_gaps_ms)
     elapsed_s = round(time.monotonic() - started_mono, 3)
+    recorded_spec = spec.to_dict()
+    for side in ("home_agent", "away_agent"):
+        recorded_spec[side].pop("api_key_file", None)
     summary = {
         "schema_version": 1,
+        "model_trace_version": 1,
         "ok": bool(release_ok) and fatal_error is None and commands > 0,
         "task_id": spec.task_id,
         "session_id": session_id,
         "mode": spec.mode,
         "match_type": spec.match_type,
-        "task_spec": spec.to_dict(),
+        "task_spec": recorded_spec,
         "started_unix": round(started_unix, 3),
         "elapsed_s": elapsed_s,
         "exit_reason": exit_reason,
@@ -875,7 +783,7 @@ def verify_task(args: argparse.Namespace) -> int:
     verifier = _load_verifier_module()
     spec = None
     if args.spec:
-        spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        spec = MT.load_task_spec(args.spec)
     report = verifier.verify_and_write(args.session_dir, spec=spec, output=args.output)
     emit({
         "verdict": report.get("verdict"),

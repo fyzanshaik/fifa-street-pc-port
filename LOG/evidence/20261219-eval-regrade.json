@@ -1,0 +1,111 @@
+{
+  "method": "Offline regrade of nine completed local trials from December 18 and 19. Original reports preserved. Legacy events have no model request IDs. Timed windows do not establish regulation outcomes or model rankings.",
+  "trials": [
+    {
+      "session": "20261218-190509-1437ae",
+      "task": "harbor-live-controls-vs-decision2",
+      "spec_source": "embedded",
+      "session_report_verdict": "PASS",
+      "verdict": "FAIL",
+      "failures": [
+        "artifacts_complete"
+      ],
+      "observed_active_s": 26.555,
+      "reward": 0.0,
+      "exit_reason": "time_budget"
+    },
+    {
+      "session": "20261218-194254-d6a7ba",
+      "task": "ai-vs-ai-decision2-vs-predictive",
+      "spec_source": "task directory",
+      "session_report_verdict": "PASS",
+      "verdict": "PASS",
+      "failures": [],
+      "observed_active_s": 148.557,
+      "reward": 1.0,
+      "exit_reason": "time_budget"
+    },
+    {
+      "session": "20261218-194754-17aa4a",
+      "task": "ai-vs-ai-predictive-vs-decision2",
+      "spec_source": "task directory",
+      "session_report_verdict": "PASS",
+      "verdict": "PASS",
+      "failures": [],
+      "observed_active_s": 148.447,
+      "reward": 1.0,
+      "exit_reason": "time_budget"
+    },
+    {
+      "session": "20261218-200057-6c174b",
+      "task": "ai-vs-ai-decision2-vs-decision2",
+      "spec_source": "task directory",
+      "session_report_verdict": "PASS",
+      "verdict": "PASS",
+      "failures": [],
+      "observed_active_s": 166.123,
+      "reward": 0.0,
+      "exit_reason": "time_budget"
+    },
+    {
+      "session": "20261218-204340-fbef1f",
+      "task": "ai-vs-ai-opencode-deepseek-vs-deepseek",
+      "spec_source": "task directory",
+      "session_report_verdict": "PASS",
+      "verdict": "PASS",
+      "failures": [],
+      "observed_active_s": 122.664,
+      "reward": 1.0,
+      "exit_reason": "time_budget"
+    },
+    {
+      "session": "20261218-204827-926bb3",
+      "task": "ai-vs-ai-decision2-vs-opencode-deepseek",
+      "spec_source": "task directory",
+      "session_report_verdict": "PASS",
+      "verdict": "PASS",
+      "failures": [],
+      "observed_active_s": 146.618,
+      "reward": 0.5,
+      "exit_reason": "time_budget"
+    },
+    {
+      "session": "20261218-211443-2c8cbd",
+      "task": "ai-vs-ai-decision2-vs-opencode-deepseek",
+      "spec_source": "task directory",
+      "session_report_verdict": "PASS",
+      "verdict": "PASS",
+      "failures": [],
+      "observed_active_s": 133.277,
+      "reward": 0.0,
+      "exit_reason": "time_budget"
+    },
+    {
+      "session": "20261219-092412-c72b92",
+      "task": "human-vs-decision2",
+      "spec_source": "task directory",
+      "session_report_verdict": "FAIL",
+      "verdict": "FAIL",
+      "failures": [
+        "full_time",
+        "game_log_health"
+      ],
+      "observed_active_s": 179.775,
+      "reward": 0.0,
+      "exit_reason": "time_budget"
+    },
+    {
+      "session": "20261219-093641-5a8df1",
+      "task": "human-vs-deepseek",
+      "spec_source": "task directory",
+      "session_report_verdict": "FAIL",
+      "verdict": "FAIL",
+      "failures": [
+        "full_time"
+      ],
+      "observed_active_s": 243.127,
+      "reward": 0.0,
+      "exit_reason": "time_budget"
+    }
+  ]
+}

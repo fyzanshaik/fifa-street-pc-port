@@ -1,5 +1,7 @@
 # Validation and known limitations
 
+For evaluation results, see the [archived regrade](../LOG/PROGRESS.md#evaluation-cleanup) and [trial guide](EVALUATION.md). The record below covers the game runtime.
+
 Last updated: **18 December 2026** for Mac support. The Windows section retains
 the upstream **9 October 2026 / ReStreet v1.1** validation record. This page
 separates what was tested from what was not.

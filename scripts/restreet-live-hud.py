@@ -810,6 +810,11 @@ class SessionTailer:
         reflex = counts.get("reflex", 0)
         denominator = tier2 + reflex
         pct = round(100.0 * tier2 / denominator, 1) if denominator else 0.0
+        # Effects are change records, not a per-tick trace. Use actual tick
+        # coverage when the final runner summary becomes available.
+        summary = self._task_cache.get("value") or {}
+        side_summary = (summary.get("agents") or {}).get(side) or {}
+        tick_pct = (side_summary.get("tier1") or {}).get("model_controlled_pct")
         return {
             "tier2": tier2,
             "reflex": reflex,
@@ -819,7 +824,8 @@ class SessionTailer:
             "intent_active": counts.get("intent_active", 0),
             "total": counts.get("total", 0),
             "tier2_pct": pct,
-            "model_controlled_pct": pct,
+            "model_controlled_pct": tick_pct if tick_pct is not None else pct,
+            "coverage_basis": "ticks" if tick_pct is not None else "action_changes",
         }
 
     def _task_run_summary_locked(self) -> Optional[Dict[str, Any]]:
@@ -1427,13 +1433,13 @@ main { max-width: 1560px; margin: 0 auto; padding: 16px 22px 42px; display: flex
   <section class="telemetry-grid">
     <div class="panel tele-side home">
       <h3>Home Telemetry</h3>
-      <div class="mc-label"><span>Model-Controlled</span><b id="mc-pct-home">0.0%</b></div>
+      <div class="mc-label"><span id="mc-basis-home">Model share of action changes</span><b id="mc-pct-home">0.0%</b></div>
       <div class="mc-bar"><div id="mc-fill-home" class="mc-fill"></div></div>
       <div class="tele-row">Actions <b id="actions-total-home">0</b> · Tier-2 <b id="actions-tier2-home">0</b> · Reflex <b id="actions-reflex-home">0</b></div>
     </div>
     <div class="panel tele-side away">
       <h3>Away Telemetry</h3>
-      <div class="mc-label"><span>Model-Controlled</span><b id="mc-pct-away">0.0%</b></div>
+      <div class="mc-label"><span id="mc-basis-away">Model share of action changes</span><b id="mc-pct-away">0.0%</b></div>
       <div class="mc-bar"><div id="mc-fill-away" class="mc-fill"></div></div>
       <div class="tele-row">Actions <b id="actions-total-away">0</b> · Tier-2 <b id="actions-tier2-away">0</b> · Reflex <b id="actions-reflex-away">0</b></div>
     </div>
@@ -1711,6 +1717,7 @@ main { max-width: 1560px; margin: 0 auto; padding: 16px 22px 42px; display: flex
       var pct = clamp(num(s.model_controlled_pct !== undefined ? s.model_controlled_pct : s.tier2_pct, 0), 0, 100);
       var fill = $('mc-fill-' + side);
       if (fill) fill.style.width = pct.toFixed(1) + '%';
+      setText('mc-basis-' + side, s.coverage_basis === 'ticks' ? 'Model-controlled ticks' : 'Model share of action changes');
       setText('mc-pct-' + side, pct.toFixed(1) + '%');
       setText('actions-total-' + side, String(num(s.total)));
       setText('actions-tier2-' + side, String(num(s.tier2)));
@@ -1736,6 +1743,10 @@ main { max-width: 1560px; margin: 0 auto; padding: 16px 22px 42px; display: flex
     }
     if (name === 'kickoff_nudge') return 'pad ' + ev.pad + (ev.ok === false ? ' failed' : ' ok');
     if (name === 'halftime_swap') return 'home attack ' + (ev.home_attack || '?');
+    if (name === 'model_request' || name === 'model_result') {
+      return [ev.side + ' #' + ev.request_id, ev.trigger || ev.status, ev.intent || ev.reason,
+              ev.rtt_ms !== undefined ? ev.rtt_ms + ' ms' : ''].filter(Boolean).join(' · ');
+    }
     if (name === 'tier2_decision') {
       var bits = [];
       if (ev.side) bits.push(String(ev.side));

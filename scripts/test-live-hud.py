@@ -616,6 +616,17 @@ class TailerTests(unittest.TestCase):
                     self.assertEqual(snapshot["task_run"]["mode"], "ai-vs-cpu")
                     self.assertEqual(snapshot["task_run"]["commands"], 5)
 
+    def test_final_tick_coverage_is_separate_from_action_changes(self):
+        write_session(self.root, self.session_id, samples=[make_sample(1)],
+                      effects=[make_effect("home", 1, intent_active=True, intent_source="tier2_llm")],
+                      task_run={"agents": {"home": {"tier1": {"model_controlled_pct": 14.29}}}})
+        snapshot = HUD.SessionTailer(self.root, session=self.session_id).snapshot()
+        stats = snapshot["stats"]["tier2_vs_reflex"]
+        self.assertEqual(stats["home"]["coverage_basis"], "ticks")
+        self.assertEqual(stats["home"]["tier2_pct"], 100.0)
+        self.assertEqual(stats["home"]["model_controlled_pct"], 14.29)
+        self.assertEqual(stats["away"]["coverage_basis"], "action_changes")
+
     def test_plan_step_and_intent_source_classification(self):
         effects = [
             make_effect("home", 1, action="carry", intent_source="reflex_predictive",
@@ -815,7 +826,8 @@ class HttpTests(unittest.TestCase):
                 "Street Control / Jockey",
                 "Sprint",
                 "Tier-2 AI Only",
-                "Model-Controlled",
+                "Model-controlled ticks",
+                "Model share of action changes",
                 "AI Decision / Tool-Call Feed",
                 "Tactical Pitch Radar",
                 "TIER-2 AI",

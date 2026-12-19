@@ -1,8 +1,8 @@
-# ReStreet macOS — progress, findings and diagnostics
+# FIFA Street Eval — progress, findings and diagnostics
 
-Last updated: 18 December 2026. This is the consolidated engineering record for
-[fyzanshaik's Mac fork](https://github.com/fyzanshaik/fifa-street-pc-port/tree/main)
-of [SamuelitoDaVila's ReStreet](https://github.com/samuelit0davila/fifa-street-pc-port).
+Last updated 19 December 2026. This is the consolidated engineering record for
+[FIFA Street Eval](https://github.com/fyzanshaik/fifa-street-eval/tree/main)
+based on [SamuelitoDaVila's ReStreet](https://github.com/samuelit0davila/fifa-street-pc-port).
 Read this before resuming optimization. The original Windows work and licenses
 are credited in [README.md](../README.md).
 
@@ -16,10 +16,9 @@ freeze during December keyboard play. Keep profiling separate from human
 sessions. See [match measurements](../docs/MATCH-STUTTER.md) and
 [upstream integration](../docs/MACOS-CHECKPOINTS.md).
 
-The longer-term objective is human-versus-AI and AI-versus-AI agentic benchmarks.
-The experimental local control/capture seams are groundwork, not completed model
-evaluations. We have not integrated JEV, OpenAI or another decision API into a
-validated match/evaluation pipeline.
+Agent evaluation is now the primary goal. The [task catalog](../tasks/README.md)
+and [evaluation guide](../docs/EVALUATION.md) describe the native runner and
+post-match grading. Prior runtime and experiment notes below are historical.
 
 This is a source-build Apple Silicon preview. It is not the original EA source;
 it recompiles supported original Xbox binaries into native guest code, linked to
@@ -28,6 +27,53 @@ Intel Macs and sustained 60 FPS remain incompletely validated. Latest late
 main-menu measurements are about 25 new displayed outputs/s, not proof of 60 FPS
 or a measurement of simulation tick rate. Good gameplay is a human observation,
 not an unattended full-match regression suite.
+
+## Evaluation cleanup
+
+On 19 December 2026 the fork was renamed to `fifa-street-eval`.
+The old README centered on installation and the flat JSON specs omitted
+the task instructions and grading entry points. Each matchup now has a
+Harbor-format directory. The native runner uses its environment JSON and
+the task wrapper calls the shared verifier. The Mac game remains a local
+dependency. No game data or generated source moved.
+
+**Evidence and fixes.** Earlier summaries could count stoppages between
+active samples, retain a passing verifier verdict after runner errors, or
+report a window as complete without reaching full time. The suite now
+checks the batch and credentials before launch, bounds supervisor startup,
+stops on failed runs, records the supervisor exit and enables the cadence
+logs required for grading. Keep human matches supervised. The runner now
+preserves task pricing, scopes ambient keys to providers and omits key-file
+paths from the recorded spec.
+
+The old event log showed progress and goals but had no per-call attribution.
+New request and result events share an ID with controller changes on the
+same side. The verifier checks these links and requires model participation.
+The HUD distinguishes action changes from model-controlled ticks.
+Reward is separate from validity. Competitive trials score win/draw/loss
+for the designated side. The showcase grades control coverage.
+
+**Offline regrade.** [Nine completed local sessions](evidence/20261219-eval-regrade.json)
+were graded into separate ignored directories. Six timed AI trials passed.
+The older controls run contained malformed pitch JSON at line 2844.
+Both human sessions exhausted their budgets. One lacked cadence diagnostics
+and never reached second-half play. The other reached the second half.
+The archives predate request IDs, so their attribution is aggregate only.
+Historical results below retain their original grading rules.
+
+**Checks.** `bash scripts/test-eval.sh` and
+`uv run --no-project --python 3.14 bash scripts/test-eval.sh` passed 181
+offline tests each, including all 12 native task inputs. Harbor 0.30.0
+loaded all 12 directories via `harbor.models.task.task.Task` on Python 3.13.
+Mermaid 11 parsed the README flowchart. Running
+`python3 scripts/test-football-actions.py` separately exposed an
+interpreter-sensitive replay check on 15,679 local samples. Mean update time
+was 287.03 µs on Python 3.9 and 181.05 µs on 3.11, both above the 100 µs
+threshold. The same 35 tests passed on 3.14 at 43.68 µs. The portable suite
+runs the 34 synthetic cases separately. No threshold changed. No new game,
+external inference or end-to-end Harbor sandbox run was performed for
+this cleanup. Verify the new trace links and shutdown behavior in a future
+supervised native trial.
 
 ## December 19 — Harbor-style AI-vs-AI match task, full football control verification & live Decision-2 match
 
@@ -1852,7 +1898,7 @@ timing strongly implicates the profiler in that interruption. Discard
 the sample as performance evidence. Never repeat this during human play.
 The earlier performance issue preceded sampling and remains open.
 
-## Next work
+## Earlier runtime follow-up list
 
 - Use the installed app for a manual match, then validate save/reload, longer
   sessions, additional modes and physical controllers when useful to the owner.

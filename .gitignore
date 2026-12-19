@@ -51,3 +51,9 @@ Desktop.ini
 *.orig
 __pycache__/
 *.pyc
+
+# Local evaluation credentials and Harbor output
+.env
+.env.local
+*.key
+/jobs/

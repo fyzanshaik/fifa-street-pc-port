@@ -13,14 +13,13 @@ controller:
 
 The module never launches the game. Context formatting reuses
 ``restreet_env.decision_model`` and ``restreet_env.predictive_control``.
-Worker W1's ``football_actions`` and Worker W2's ``match_provisioner`` are
-loaded lazily so this module works both standalone and after integration.
+Football actions and match provisioning are loaded lazily.
 """
 
 from __future__ import annotations
 
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import http.client
 import importlib
 import importlib.util
@@ -46,6 +45,14 @@ from restreet_env import session as S  # noqa: E402
 
 RULES_VERSION = "restreet-match-task-v1"
 SCHEMA_VERSION = 1
+
+TRACE_REASONS = frozenset({
+    "actor_changed", "expired", "turnover", "illegal_intent", "no_control",
+    "unknown_request", "score_changed", "timeout", "timed_out", "stale_telemetry",
+    "invalid_response", "invalid_intent", "invalid_condition", "invalid_if_closed",
+    "invalid_context", "missing_api_key", "request_failed", "worker_exception",
+    "http_400", "http_401", "http_403", "http_404", "http_429", "http_500", "http_503",
+})
 
 ONLY_PHASE = 12
 TEAM_SIZE = 5
@@ -255,18 +262,18 @@ class AgentSpec:
         if unknown:
             raise ValueError("unexpected agent spec field(s): " + ", ".join(sorted(unknown)))
         spec = cls(
-            kind=str(data.get("kind", "predictive")),
+            kind=data.get("kind", "predictive"),
             model=data.get("model"),
             api_key_file=data.get("api_key_file"),
             api_base=data.get("api_base"),
-            temperature=float(data.get("temperature", 0.0)),
-            ttl_ms=int(data.get("ttl_ms", 450)),
-            trigger_mode=str(data.get("trigger_mode", "periodic")),
-            artificial_latency_ms=float(data.get("artificial_latency_ms", 0.0)),
-            min_call_interval_s=float(data.get("min_call_interval_s", 0.0)),
+            temperature=data.get("temperature", 0.0),
+            ttl_ms=data.get("ttl_ms", 450),
+            trigger_mode=data.get("trigger_mode", "periodic"),
+            artificial_latency_ms=data.get("artificial_latency_ms", 0.0),
+            min_call_interval_s=data.get("min_call_interval_s", 0.0),
             input_usd_per_million=data.get("input_usd_per_million"),
             output_usd_per_million=data.get("output_usd_per_million"),
-            fallback_mode=str(data.get("fallback_mode", "predictive")),
+            fallback_mode=data.get("fallback_mode", "predictive"),
         )
         return spec.validate()
 
@@ -317,12 +324,12 @@ class VerificationSpec:
         if unknown:
             raise ValueError("unexpected verification field(s): " + ", ".join(sorted(unknown)))
         spec = cls(
-            require_clean_exit=bool(data.get("require_clean_exit", True)),
-            require_both_pads_active=bool(data.get("require_both_pads_active", True)),
-            min_active_seconds=float(data.get("min_active_seconds", 5.0)),
-            min_commands=int(data.get("min_commands", 20)),
-            max_decision_gap_ms=float(data.get("max_decision_gap_ms", 1000.0)),
-            min_verified_primitives=int(data.get("min_verified_primitives", 1)),
+            require_clean_exit=data.get("require_clean_exit", True),
+            require_both_pads_active=data.get("require_both_pads_active", True),
+            min_active_seconds=data.get("min_active_seconds", 5.0),
+            min_commands=data.get("min_commands", 20),
+            max_decision_gap_ms=data.get("max_decision_gap_ms", 1000.0),
+            min_verified_primitives=data.get("min_verified_primitives", 1),
         )
         return spec.validate()
 
@@ -404,18 +411,18 @@ class MatchTaskSpec:
         default_home = "human" if mode == "human-vs-ai" else "predictive"
         default_away = "cpu" if mode == "ai-vs-cpu" else "predictive"
         spec = cls(
-            task_id=str(data.get("task_id", "restreet-match")),
+            task_id=data.get("task_id", "restreet-match"),
             mode=mode,
-            match_type=str(data.get("match_type", "five-a-side")),
-            identical_teams=bool(data.get("identical_teams", True)),
-            max_match_seconds=float(data.get("max_match_seconds", 240.0)),
-            hz=float(data.get("hz", 20.0)),
+            match_type=data.get("match_type", "five-a-side"),
+            identical_teams=data.get("identical_teams", True),
+            max_match_seconds=data.get("max_match_seconds", 240.0),
+            hz=data.get("hz", 20.0),
             home_agent=AgentSpec.from_dict(data.get("home_agent", {"kind": default_home})),
             away_agent=AgentSpec.from_dict(
                 data.get("away_agent", {"kind": default_away})
             ),
             verification=VerificationSpec.from_dict(data.get("verification")),
-            full_match=bool(data.get("full_match", False)),
+            full_match=data.get("full_match", False),
         )
         return spec.validate()
 
@@ -429,6 +436,21 @@ class MatchTaskSpec:
 
 def load_task_spec(path: Any) -> MatchTaskSpec:
     path = Path(path)
+    if path.is_dir():
+        for name in ("task.toml", "instruction.md", "tests/test.sh"):
+            if not (path / name).is_file():
+                raise ValueError(f"incomplete task directory, missing {path / name}")
+        spec = load_task_spec(path / "environment/match.json")
+        if spec.task_id != path.name:
+            raise ValueError(f"task_id must match directory name {path.name}")
+        if sys.version_info >= (3, 11):
+            import tomllib
+            manifest = tomllib.loads((path / "task.toml").read_text(encoding="utf-8"))
+            if (manifest.get("task", {}).get("name") != "fifa-street-eval/" + spec.task_id
+                    or manifest.get("agent", {}).get("timeout_sec") != spec.max_match_seconds
+                    or manifest.get("metadata", {}).get("mode") != spec.mode):
+                raise ValueError(f"task.toml and match.json disagree in {path}")
+        return spec
     return MatchTaskSpec.from_json(path.read_text(encoding="utf-8"))
 
 
@@ -1859,16 +1881,36 @@ def _read_key_file(path: Optional[str]) -> Optional[str]:
     return text or None
 
 
-def _resolve_api_key(spec: AgentSpec, env_names: Sequence[str]) -> Optional[str]:
+def _resolve_api_key(spec: AgentSpec, endpoint: PersistentHTTPClient) -> Optional[str]:
+    # Never silently send another provider's key to the configured endpoint.
     if spec.api_key_file:
-        value = _read_key_file(spec.api_key_file)
-        if value:
-            return value
-    for name in env_names:
+        return _read_key_file(spec.api_key_file)
+    if endpoint.scheme != "https" or endpoint.port not in (None, 443):
+        return None
+    names = {
+        "generativelanguage.googleapis.com": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+        "opencode.ai": ("OPENCODE_API_KEY",),
+        "api.deepseek.com": ("DEEPSEEK_API_KEY",),
+        "api.openai.com": ("OPENAI_API_KEY",),
+    }
+    for name in names.get(endpoint.host, ()):
         value = os.environ.get(name)
         if value and value.strip():
             return value.strip()
     return None
+
+
+def has_credentials(spec: AgentSpec, key_file: Optional[str] = None) -> bool:
+    """Check the selected provider locally, without opening a connection."""
+    if spec.kind not in ("decision2", "llm"):
+        return True
+    if key_file:
+        spec = replace(spec, api_key_file=key_file)
+    url = _resolve_decision2_endpoint(spec) if spec.kind == "decision2" else _resolve_llm_endpoint(spec)
+    try:
+        return bool(_resolve_api_key(spec, PersistentHTTPClient(url)))
+    except ValueError:
+        return False
 
 
 def _sanitize_error(message: Any, api_key: Optional[str]) -> str:
@@ -1982,7 +2024,7 @@ class Decision2Client:
         self.http.close()
 
     def create(self, input_text: str, questions: Dict[str, Any]) -> Dict[str, Any]:
-        api_key = _resolve_api_key(self.spec, ("GEMINI_API_KEY", "GOOGLE_API_KEY"))
+        api_key = _resolve_api_key(self.spec, self.http)
         if not api_key:
             return {"ok": False, "timed_out": False, "error_code": "missing_api_key",
                     "error": "missing_api_key", "rtt_ms": 0.0}
@@ -2052,7 +2094,7 @@ class OpenAIChatClient:
         self.http.close()
 
     def chat(self, system_prompt: str, user_prompt: str) -> Dict[str, Any]:
-        api_key = _resolve_api_key(self.spec, ("OPENCODE_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY"))
+        api_key = _resolve_api_key(self.spec, self.http)
         if not api_key:
             return {"ok": False, "timed_out": False, "error_code": "missing_api_key",
                     "error": "missing_api_key", "rtt_ms": 0.0}
@@ -2505,6 +2547,7 @@ class _Tier2Worker:
         self.coalesced = 0
         self.pending_created = 0
         self.completion_dropped = 0
+        self._retired: List[Tuple[int, str]] = []
         self._thread = threading.Thread(
             target=self._run, name="restreet-tier2-worker", daemon=True
         )
@@ -2520,6 +2563,7 @@ class _Tier2Worker:
                 self._cond.notify()
                 return True, "accepted"
             if self._pending is not None:
+                self._retired.append((self._pending.request_id, "coalesced"))
                 self.coalesced += 1
             else:
                 self.pending_created += 1
@@ -2562,9 +2606,15 @@ class _Tier2Worker:
                 if self._completed is None:
                     self._completed = result
                 else:
+                    self._retired.append((self._completed["request_id"], "completion_dropped"))
                     self.completion_dropped += 1
                     self._completed = result
                 self._cond.notify_all()
+
+    def drain_retired(self) -> List[Tuple[int, str]]:
+        with self._cond:
+            retired, self._retired = self._retired, []
+            return retired
 
     def poll(self) -> Optional[Dict[str, Any]]:
         with self._cond:
@@ -2805,6 +2855,7 @@ class TwoTierAgent:
         self.tick_index = 0
         self._next_request_id = 1
         self._request_meta: Dict[int, Tier2Request] = {}
+        self.trace: Optional[Callable[[Dict[str, Any]], None]] = None
         self._active_intent: Optional[ActiveIntent] = None
         self._active_plan: Optional[ActivePlan] = None
         self.memory = TacticalMemory(maxlen=MEMORY_MAX_EVENTS, max_chars=MEMORY_MAX_CHARS)
@@ -2892,9 +2943,24 @@ class TwoTierAgent:
             }
         return dict(self._last_worker_metrics)
 
+    def _retire_requests(self, closing: bool = False) -> None:
+        # Keep disk IO on the controller thread, outside the worker lock.
+        for request_id, reason in self._worker.drain_retired():
+            self._request_meta.pop(request_id, None)
+            if self.trace:
+                self.trace({"event": "model_result", "side": self.side,
+                            "request_id": request_id, "status": reason})
+        if closing:
+            if self.trace:
+                for request_id in self._request_meta:
+                    self.trace({"event": "model_result", "side": self.side,
+                                "request_id": request_id, "status": "unconsumed"})
+            self._request_meta.clear()
+
     def close(self) -> None:
         if self._worker is not None:
             self._worker.close()
+            self._retire_requests(closing=True)
             self._last_worker_metrics = {
                 "executed": self._worker.executed,
                 "submitted": self._worker.submitted,
@@ -3494,14 +3560,33 @@ class TwoTierAgent:
         self.tier2_cost_usd += float(result.get("cost_usd", 0.0) or 0.0)
         if self._worker is not None:
             self.tier2_calls = self._worker.executed
+
+        def trace_result(reason: Optional[str] = None) -> None:
+            if not self.trace:
+                return
+            # Never copy provider text, exceptions, prompts or request payloads.
+            event = {"event": "model_result", "side": self.side, "request_id": request_id,
+                     "status": "rejected" if reason else "accepted",
+                     "seq": state["seq"] if state else None, "rtt_ms": round(rtt_ms, 3),
+                     "input_tokens": result.get("input_tokens", 0),
+                     "output_tokens": result.get("output_tokens", 0)}
+            if reason:
+                event["reason"] = reason if reason in TRACE_REASONS else "other"
+            else:
+                event["intent"] = decision.intent
+                event["plan_steps"] = len(decision.steps or [])
+            self.trace(event)
+
         if not result.get("ok"):
             reason = str(result.get("error_code") or "error")
+            trace_result(reason)
             self.tier2_rejected += 1
             self.tier2_drop_reasons[reason] += 1
             if reason in STALE_DROP_REASONS or timed_out:
                 self.tier2_stale_dropped += 1
             return
         if request is None:
+            trace_result("unknown_request")
             self.tier2_rejected += 1
             self.tier2_drop_reasons["unknown_request"] += 1
             return
@@ -3547,6 +3632,7 @@ class TwoTierAgent:
                 reject_reason = "no_control"
         if reject_reason is not None or decision is None:
             reason = reject_reason or "invalid_response"
+            trace_result(reason)
             self.tier2_rejected += 1
             self.tier2_drop_reasons[reason] += 1
             if reason in STALE_DROP_REASONS:
@@ -3591,6 +3677,7 @@ class TwoTierAgent:
             )
             self._active_plan = None
         self.tier2_accepted += 1
+        trace_result()
 
     def _has_active_tier2(self, now: float) -> bool:
         if self._active_plan is not None and now <= self._active_plan.expires_mono:
@@ -3683,6 +3770,11 @@ class TwoTierAgent:
         self._next_request_id += 1
         self._request_meta[request.request_id] = request
         self._worker.submit(request)
+        if self.trace:
+            self.trace({"event": "model_request", "side": self.side,
+                        "request_id": request.request_id, "seq": request.seq,
+                        "actor": request.actor, "trigger": trigger,
+                        "ttl_ms": request.ttl_ms, "kind": self.kind})
         self._last_tier2_send = now
         self._last_trigger_key = trigger_key
         self.tier2_calls = self._worker.executed
@@ -3718,6 +3810,7 @@ class TwoTierAgent:
         self.reflex_ms.append(reflex_elapsed_ms)
 
         if self._worker is not None:
+            self._retire_requests()
             polled = self._worker.poll()
             if polled is not None:
                 self._consume_tier2_result(polled, state, now)
@@ -3742,6 +3835,8 @@ class TwoTierAgent:
         elif self.kind == "human":
             result = self._neutral_result(state, source="human")
         else:
+            # The last step may clear the active plan during execution.
+            origin = self._active_plan or self._active_intent
             plan_result = self._execute_active_plan(state, now)
             if plan_result is not None:
                 action, primitive, source, intent_active = plan_result
@@ -3756,6 +3851,7 @@ class TwoTierAgent:
                 "primitive": primitive,
                 "intent_source": source,
                 "intent_active": intent_active,
+                "request_id": origin.request_id if intent_active and origin else None,
             }
         if state is not None:
             result.setdefault("state", {})

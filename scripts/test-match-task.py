@@ -307,6 +307,40 @@ class TestSpecifications(unittest.TestCase):
             self.assertEqual(loaded.to_dict(), spec.to_dict())
             self.assertEqual(loaded.to_dict()["verification"]["min_commands"], 50)
 
+    def test_json_validation_does_not_coerce_strings_or_fractional_counts(self):
+        for fields in ({"full_match": "false"}, {"identical_teams": 1},
+                       {"verification": {"min_commands": 2.9}},
+                       {"home_agent": {"ttl_ms": "500"}}):
+            with self.assertRaises(ValueError):
+                MT.MatchTaskSpec.from_dict(fields)
+
+    def test_environment_keys_are_scoped_to_the_provider(self):
+        from unittest.mock import patch
+        spec = MT.AgentSpec(kind="llm")
+        with patch.dict(os.environ, {"OPENCODE_API_KEY": "opencode", "DEEPSEEK_API_KEY": "deepseek"},
+                        clear=True):
+            for url, expected in (("https://api.deepseek.com/", "deepseek"),
+                                  ("https://opencode.ai/", "opencode"),
+                                  ("https://unknown.invalid/", None),
+                                  ("http://api.deepseek.com/", None)):
+                self.assertEqual(MT._resolve_api_key(spec, MT.PersistentHTTPClient(url)), expected)
+            spec.api_key_file = "/nonexistent/missing-key"
+            self.assertIsNone(MT._resolve_api_key(spec, MT.PersistentHTTPClient("https://opencode.ai/")))
+
+    def test_task_directory_preserves_pricing_and_settings(self):
+        parser = RESTREET_TASK.build_parser()
+        tasks = SCRIPTS.parent / "tasks"
+        for task in sorted(tasks.glob("*/task.toml")):
+            expected = MT.load_task_spec(task.parent / "environment/match.json")
+            args = parser.parse_args(["run", "--session", "fake", "--spec", str(task.parent)])
+            self.assertEqual(RESTREET_TASK.build_spec_from_args(args), expected)
+            if sys.version_info >= (3, 11):
+                import tomllib
+                manifest = tomllib.loads(task.read_text())
+                self.assertEqual(manifest["task"]["name"], "fifa-street-eval/" + expected.task_id)
+                self.assertEqual(manifest["agent"]["timeout_sec"], expected.max_match_seconds)
+                self.assertEqual(manifest["metadata"]["mode"], expected.mode)
+
     def test_spec_validation_rejects_bad_values(self):
         with self.assertRaises(ValueError):
             MT.MatchTaskSpec(mode="solo").validate()
@@ -682,6 +716,8 @@ class TestTwoTierAsyncEngine(unittest.TestCase):
                     home.warm_up("left")
                     away.warm_up("left")
                     max_step_ms = 0.0
+                    events = []
+                    home.trace = away.trace = events.append
                     saw_tier2 = {"home": False, "away": False}
                     start = time.monotonic()
                     seq = 1
@@ -706,6 +742,10 @@ class TestTwoTierAsyncEngine(unittest.TestCase):
                             max_step_ms = max(max_step_ms, result["step_ms"])
                             if result["intent_source"].startswith("tier2_"):
                                 saw_tier2[side] = True
+                                self.assertTrue(any(
+                                    e["side"] == side and e["request_id"] == result["request_id"]
+                                    and e.get("status") == "accepted" for e in events))
+                                self.assertNotIn("test-key", json.dumps(events))
                                 self.assertEqual(result["primitive"], "short_pass")
                         seq += 1
                         time.sleep(0.02)
@@ -821,6 +861,8 @@ class TestTwoTierAsyncEngine(unittest.TestCase):
                                 tier2_executor=executor)
         try:
             agent.warm_up("left")
+            events = []
+            agent.trace = events.append
             base = 100.0
             agent.step(make_sample(1), home_attack="left", now_mono=base)
             self.assertTrue(started.wait(timeout=1.0))
@@ -855,6 +897,12 @@ class TestTwoTierAsyncEngine(unittest.TestCase):
         finally:
             gate.set()
             agent.close()
+
+        requested = [e["request_id"] for e in events if e["event"] == "model_request"]
+        resolved = [e["request_id"] for e in events if e["event"] == "model_result"]
+        self.assertCountEqual(requested, resolved)
+        self.assertEqual([e["request_id"] for e in events if e.get("status") == "coalesced"], [2, 3])
+        self.assertFalse(agent._request_meta)
 
     def test_rtt_circuit_breaker_sheds_and_tier1_stays_fast(self):
         calls = {"count": 0}
@@ -2085,6 +2133,10 @@ def _build_pass_fixture(root: Path, *, result_overrides=None, task_overrides=Non
                 "active_slot": 4,
                 "situation": "open_attack",
             })
+        effects_rows.append({
+            "team": 1, "side": "away", "command_index": 12, "action": "movement",
+            "intent_active": True, "intent_source": "tier2_llm", "seq": 86,
+        })
     (root / "action-effects.jsonl").write_text(
         "".join(json.dumps(row, sort_keys=True) + "\n" for row in effects_rows),
         encoding="utf-8",
@@ -2187,6 +2239,80 @@ def _build_pass_fixture(root: Path, *, result_overrides=None, task_overrides=Non
 
 
 class TestVerifier(unittest.TestCase):
+    def test_trace_checks_outcomes_and_side_scoped_action_ids(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "task-events.jsonl"
+            agents = {"home": {"tier2": {"submitted": 1, "accepted": 1}},
+                      "away": {"tier2": {"submitted": 1, "accepted": 0}}}
+            events = []
+            for side, status in (("home", "accepted"), ("away", "rejected")):
+                events.append({"event": "model_request", "side": side, "request_id": 1})
+                events.append({"event": "model_result", "side": side, "request_id": 1,
+                               "status": status})
+            path.write_text("".join(json.dumps(e) + "\n" for e in events))
+            effect = {"side": "home", "request_id": 1, "intent_active": True}
+            self.assertTrue(VERIFIER._check_model_trace(path, [effect], agents))
+            self.assertFalse(VERIFIER._check_model_trace(path, [dict(effect, side="away")], agents))
+            path.write_text("".join(json.dumps(e) + "\n" for e in events[:-1]))
+            self.assertFalse(VERIFIER._check_model_trace(path, [effect], agents))
+
+    def test_reject_invalid_trial_evidence(self):
+        for overrides, failure in [
+            ({"session_id": "other"}, "trial_identity"),
+            ({"ok": False}, "runner_ok"),
+            ({"agents": {"away": {}}}, "away_model_participation"),
+        ]:
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as td:
+                root = _build_pass_fixture(Path(td), task_overrides=overrides)
+                report = VERIFIER.verify_session(root)
+                self.assertIn(failure, report["failures"])
+                self.assertEqual(report["reward"], 0.0)
+
+    def test_pauses_missing_score_and_bad_json_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = _build_pass_fixture(Path(td), pitch_mutator=lambda rows: [
+                dict(row, paused=int(3 < row["seq"] < 118), score=None) for row in rows])
+            with (root / "action-effects.jsonl").open("a") as out:
+                out.write("{bad json\n")
+            report = VERIFIER.verify_session(root)
+            self.assertTrue({"artifacts_complete", "observed_score", "active_seconds"}
+                            .issubset(report["failures"]))
+            self.assertIsNone(report["gameplay_scorecard"]["winner"])
+
+    def test_task_verifier_writes_reward_outside_session_and_resets_on_failure(self):
+        task = SCRIPTS.parent / "tasks" / "ai-vs-ai-controls-showcase"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "session"
+            output = Path(td) / "verifier"
+            spec = MT.load_task_spec(task)
+            _build_pass_fixture(root, task_overrides={
+                "task_id": spec.task_id, "task_spec": spec.to_dict(), "commands": 220,
+            }, pitch_mutator=lambda rows: [
+                dict(row, monotonic_ns=BASE_MONO_NS + row["seq"] * 275_000_000) for row in rows])
+            def grade():
+                return subprocess.run([str(task / "tests/test.sh")], capture_output=True,
+                                      env=dict(os.environ, SESSION_DIR=str(root),
+                                               VERIFIER_DIR=str(output)), text=True)
+            first = grade()
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.assertEqual(float((output / "reward.txt").read_text()), 1)
+            self.assertFalse((root / "verification.json").exists())
+            (root / "result.json").unlink()
+            self.assertEqual(grade().returncode, 1)
+            self.assertEqual(float((output / "reward.txt").read_text()), 0)
+
+    def test_full_match_and_explicit_spec_are_enforced(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = _build_pass_fixture(Path(td))
+            path = root / "task-run.json"
+            run = json.loads(path.read_text())
+            run["task_spec"]["full_match"] = True
+            path.write_text(json.dumps(run))
+            self.assertIn("full_time", VERIFIER.verify_session(root)["failures"])
+            run["task_spec"]["home_agent"]["kind"] = "rule"
+            report = VERIFIER.verify_session(root, spec=run["task_spec"])
+            self.assertIn("trial_identity", report["failures"])
+
     def test_pass_fixture_verifies_and_writes_deterministic_json(self):
         with tempfile.TemporaryDirectory() as td:
             root = _build_pass_fixture(Path(td) / "session")
